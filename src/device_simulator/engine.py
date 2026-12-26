@@ -36,6 +36,10 @@ from device_simulator.models import (
     MqttTransportConfig,
     SendOnceResponse,
     default_mqtt_topic,
+    derive_mqtt_status_topic,
+    is_sensitive_header_name,
+    mask_secret,
+    sanitize_headers_for_export,
     utc_now,
 )
 from device_simulator.persistence import FleetPersistence
@@ -106,7 +110,8 @@ class FleetManager:
             self._persistence.save(configs)
 
     def _save_state(self) -> None:
-        self._persistence.save([entry.config for entry in self._devices.values()])
+        snapshot = [entry.config for entry in list(self._devices.values())]
+        self._persistence.save(snapshot)
 
     def _append_log(
         self,
@@ -143,15 +148,61 @@ class FleetManager:
             raise FleetError(404, "NOT_FOUND", f"Simulated device '{sim_id}' not found.")
         return entry
 
-    def _check_auto_recovery(self, entry: _ManagedDevice) -> bool:
-        """Check if fault auto-recovery timer has expired and revert to normal if so."""
+    def _assert_present(self, sim_id: str, entry: _ManagedDevice) -> None:
+        """Verify entry was not deleted while waiting to acquire entry.lock."""
+        if self._devices.get(sim_id) is not entry:
+            raise FleetError(404, "NOT_FOUND", f"Simulated device '{sim_id}' no longer exists.")
+
+    async def _publish_mqtt_status_unlocked(
+        self,
+        entry: _ManagedDevice,
+        *,
+        status_value: str,
+        message: str,
+    ) -> None:
+        """Publish an ind-ops-mas DeviceStatusPayload on the MQTT status channel."""
+        cfg = entry.config
+        if cfg.protocol != "mqtt":
+            return
+        status_topic = derive_mqtt_status_topic(cfg.mqtt.topic, cfg.line_id, cfg.device_id)
+        uptime_seconds = (
+            0
+            if status_value == "offline"
+            else max(1, int(entry.runtime.step_count * cfg.interval_seconds))
+        )
+        status_payload: dict[str, Any] = {
+            "device_id": cfg.device_id,
+            "line_id": cfg.line_id,
+            "ts": utc_now().isoformat().replace("+00:00", "Z"),
+            "status": status_value,
+            "uptime_seconds": uptime_seconds,
+            "message": message[:500],
+        }
+        transport = self._ensure_mqtt_transport(entry)
+        res = await transport.send_to_topic(status_topic, status_payload)
+        entry.runtime.mqtt_connected = transport.connected
+        self._append_log(
+            config=cfg,
+            level="offline" if status_value == "offline" else ("info" if res.ok else "warn"),
+            event=f"mqtt_status_{status_value}",
+            latency_ms=res.latency_ms,
+            summary=(
+                f"MQTT 状态报文 [{status_topic}] status={status_value}: {res.summary}"
+                if res.ok
+                else f"MQTT 状态报文发送未成功 [{status_topic}]: {res.summary}"
+            ),
+            payload_preview=status_payload,
+        )
+
+    async def _check_auto_recovery_unlocked(self, entry: _ManagedDevice) -> bool:
+        """Mutate and persist auto-recovery ONLY while holding entry.lock."""
         fault = entry.config.fault
         if fault.mode == FaultMode.NORMAL or fault.recover_at is None:
             return False
         if utc_now() < fault.recover_at:
             return False
 
-        prev_mode = fault.mode.value
+        prev_mode = fault.mode
         fault.mode = FaultMode.NORMAL
         fault.fault_started_at = None
         fault.recover_at = None
@@ -161,37 +212,86 @@ class FleetManager:
         entry.config.updated_at = utc_now()
         if entry.runtime.running:
             entry.runtime.state = "running"
+
+        if prev_mode == FaultMode.OFFLINE and entry.config.protocol == "mqtt":
+            await self._publish_mqtt_status_unlocked(
+                entry,
+                status_value="running",
+                message=f"设备 {entry.config.device_id} 离线故障自动恢复，恢复正常运行。",
+            )
+            if not entry.runtime.running:
+                await self._close_transports(entry)
+
         self._append_log(
             config=entry.config,
             level="info",
             event="auto_recover",
-            summary=f"故障模式 '{prev_mode}' 自动恢复定时到期，已恢复 normal 稳态运行",
+            summary=f"故障模式 '{prev_mode.value}' 自动恢复定时到期，已恢复 normal 稳态运行",
         )
         self._save_state()
         return True
 
+    @staticmethod
+    def _compute_run_state(
+        running: bool,
+        fault: FaultConfig,
+        last_error: str | None,
+    ) -> str:
+        if not running:
+            return "stopped"
+        if fault.mode == FaultMode.OFFLINE:
+            return "offline"
+        if fault.mode != FaultMode.NORMAL or bool(fault.metric_overrides):
+            return "faulted"
+        if last_error:
+            return "error"
+        return "running"
+
     def _refresh_runtime_state_label(self, entry: _ManagedDevice) -> None:
-        if not entry.runtime.running:
-            entry.runtime.state = "stopped"
-        elif entry.config.fault.mode == FaultMode.OFFLINE:
-            entry.runtime.state = "offline"
-        elif entry.config.fault.mode != FaultMode.NORMAL or bool(entry.config.fault.metric_overrides):
-            entry.runtime.state = "faulted"
-        elif entry.runtime.last_error:
-            entry.runtime.state = "error"
-        else:
-            entry.runtime.state = "running"
+        entry.runtime.state = self._compute_run_state(  # type: ignore[assignment]
+            entry.runtime.running,
+            entry.config.fault,
+            entry.runtime.last_error,
+        )
 
     def _to_public_view(self, entry: _ManagedDevice) -> DevicePublicView:
-        self._check_auto_recovery(entry)
-        entry.runtime.mqtt_connected = bool(
-            entry.mqtt_transport is not None and entry.mqtt_transport.connected
+        """Pure read-only projection; never mutates config/runtime or writes disk."""
+        cfg = entry.config
+        fault_proj = cfg.fault
+        if (
+            cfg.fault.mode != FaultMode.NORMAL
+            and cfg.fault.recover_at is not None
+            and utc_now() >= cfg.fault.recover_at
+        ):
+            fault_proj = cfg.fault.model_copy(
+                update={
+                    "mode": FaultMode.NORMAL,
+                    "fault_started_at": None,
+                    "recover_at": None,
+                    "auto_recover_seconds": 0.0,
+                }
+            )
+
+        mqtt_connected = bool(entry.mqtt_transport is not None and entry.mqtt_transport.connected)
+        projected_state = self._compute_run_state(
+            entry.runtime.running,
+            fault_proj,
+            entry.runtime.last_error,
         )
-        self._refresh_runtime_state_label(entry)
-        return DevicePublicView.from_config_and_runtime(entry.config, entry.runtime)
+        runtime_proj = entry.runtime.model_copy(
+            update={
+                "mqtt_connected": mqtt_connected,
+                "state": projected_state,
+            }
+        )
+        return DevicePublicView.from_config_and_runtime(
+            cfg,
+            runtime_proj,
+            fault_override=fault_proj,
+        )
 
     def build_summary(self) -> FleetSummary:
-        views = [self._to_public_view(e) for e in self._devices.values()]
+        views = [self._to_public_view(e) for e in list(self._devices.values())]
         return FleetSummary(
             total_devices=len(views),
             running_devices=sum(1 for v in views if v.runtime.running),
@@ -209,7 +309,7 @@ class FleetManager:
         )
 
     def list_devices(self) -> tuple[FleetSummary, list[DevicePublicView]]:
-        views = [self._to_public_view(e) for e in self._devices.values()]
+        views = [self._to_public_view(e) for e in list(self._devices.values())]
         summary = FleetSummary(
             total_devices=len(views),
             running_devices=sum(1 for v in views if v.runtime.running),
@@ -272,11 +372,11 @@ class FleetManager:
 
     async def _dispatch_frame_unlocked(self, entry: _ManagedDevice) -> SendOnceResponse:
         """Generate and transmit a single telemetry frame for ``entry`` (caller holds entry.lock)."""
-        self._check_auto_recovery(entry)
+        await self._check_auto_recovery_unlocked(entry)
         cfg = entry.config
         fault = cfg.fault
 
-        # 1. Offline fault: disconnect MQTT and skip emitting frames
+        # 1. Offline fault: ensure MQTT disconnected and skip emitting telemetry frames
         if fault.mode == FaultMode.OFFLINE:
             if entry.mqtt_transport is not None:
                 await entry.mqtt_transport.aclose()
@@ -401,14 +501,11 @@ class FleetManager:
             device=self._to_public_view(entry),
         )
 
-    async def _device_loop(self, sim_id: str) -> None:
+    async def _device_loop(self, sim_id: str, entry: _ManagedDevice) -> None:
         try:
             while True:
-                entry = self._devices.get(sim_id)
-                if entry is None:
-                    return
                 async with entry.lock:
-                    if not entry.runtime.running:
+                    if self._devices.get(sim_id) is not entry or not entry.runtime.running:
                         return
                     interval = entry.config.interval_seconds
                     await self._dispatch_frame_unlocked(entry)
@@ -417,8 +514,7 @@ class FleetManager:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("Unexpected error in simulator loop for %s: %s", sim_id, exc)
-            entry = self._devices.get(sim_id)
-            if entry is not None:
+            if self._devices.get(sim_id) is entry:
                 entry.runtime.running = False
                 entry.runtime.last_error = f"{type(exc).__name__}: {exc}"
                 entry.runtime.state = "error"
@@ -426,6 +522,7 @@ class FleetManager:
     async def start_device(self, sim_id: str) -> DevicePublicView:
         entry = self._get_entry(sim_id)
         async with entry.lock:
+            self._assert_present(sim_id, entry)
             if entry.task is not None and not entry.task.done():
                 return self._to_public_view(entry)
             entry.runtime.running = True
@@ -433,7 +530,7 @@ class FleetManager:
             entry.offline_logged = False
             self._refresh_runtime_state_label(entry)
             entry.task = asyncio.create_task(
-                self._device_loop(sim_id),
+                self._device_loop(sim_id, entry),
                 name=f"sim-device-{sim_id}",
             )
             self._append_log(
@@ -450,6 +547,7 @@ class FleetManager:
     async def stop_device(self, sim_id: str) -> DevicePublicView:
         entry = self._get_entry(sim_id)
         async with entry.lock:
+            self._assert_present(sim_id, entry)
             was_running = entry.runtime.running or (entry.task is not None and not entry.task.done())
             await self._stop_task_unlocked(entry)
             if was_running:
@@ -464,8 +562,8 @@ class FleetManager:
     async def send_once(self, sim_id: str) -> SendOnceResponse:
         entry = self._get_entry(sim_id)
         async with entry.lock:
+            self._assert_present(sim_id, entry)
             res = await self._dispatch_frame_unlocked(entry)
-            # If device is not running continuously, close transient HTTP/MQTT transports cleanly
             if not entry.runtime.running:
                 await self._close_transports(entry)
                 res.device = self._to_public_view(entry)
@@ -478,8 +576,9 @@ class FleetManager:
             if entry is None:
                 continue
             if not entry.runtime.running:
-                await self.start_device(sim_id)
-                started += 1
+                with contextlib.suppress(FleetError):
+                    await self.start_device(sim_id)
+                    started += 1
         return started, self.build_summary()
 
     async def stop_all(self) -> tuple[int, FleetSummary]:
@@ -489,8 +588,9 @@ class FleetManager:
             if entry is None:
                 continue
             if entry.runtime.running or (entry.task is not None and not entry.task.done()):
-                await self.stop_device(sim_id)
-                stopped += 1
+                with contextlib.suppress(FleetError):
+                    await self.stop_device(sim_id)
+                    stopped += 1
         return stopped, self.build_summary()
 
     async def create_device(self, req: DeviceCreateRequest) -> DevicePublicView:
@@ -555,9 +655,30 @@ class FleetManager:
             )
             return self._to_public_view(entry)
 
+    @staticmethod
+    def _merge_http_headers(
+        old_headers: dict[str, str],
+        incoming_headers: dict[str, str],
+    ) -> dict[str, str]:
+        """Preserve original sensitive header values when UI submits back their masked previews."""
+        old_by_lower = {k.lower(): v for k, v in old_headers.items()}
+        merged: dict[str, str] = {}
+        for k, v in incoming_headers.items():
+            lower_k = k.lower()
+            if (
+                is_sensitive_header_name(k)
+                and lower_k in old_by_lower
+                and v == mask_secret(old_by_lower[lower_k])
+            ):
+                merged[k] = old_by_lower[lower_k]
+                continue
+            merged[k] = v
+        return merged
+
     async def update_device(self, sim_id: str, req: DeviceUpdateRequest) -> DevicePublicView:
         entry = self._get_entry(sim_id)
         async with entry.lock:
+            self._assert_present(sim_id, entry)
             was_running = entry.runtime.running
             old = entry.config
             fields_set = req.model_fields_set
@@ -606,6 +727,12 @@ class FleetManager:
             if not new_http_url and new_protocol == "http":
                 new_http_url = f"http://127.0.0.1:8000/api/ingest/http/{new_device_id}"
 
+            merged_headers = (
+                self._merge_http_headers(old.http.headers, req.http_headers)
+                if req.http_headers is not None
+                else dict(old.http.headers)
+            )
+
             try:
                 updated_cfg = DeviceConfig(
                     id=old.id,
@@ -621,7 +748,7 @@ class FleetManager:
                     http=HttpTransportConfig(
                         ingest_url=new_http_url,
                         token=new_http_token,
-                        headers=req.http_headers if req.http_headers is not None else dict(old.http.headers),
+                        headers=merged_headers,
                         timeout_seconds=(
                             req.http_timeout_seconds
                             if req.http_timeout_seconds is not None
@@ -659,7 +786,6 @@ class FleetManager:
             except ValueError as exc:
                 raise FleetError(422, "VALIDATION_ERROR", str(exc)) from exc
 
-            # Cleanly reset active transports so protocol/credential/URL changes take effect with zero leaks
             if was_running:
                 await self._stop_task_unlocked(entry)
             else:
@@ -679,7 +805,7 @@ class FleetManager:
                 entry.runtime.last_error = None
                 self._refresh_runtime_state_label(entry)
                 entry.task = asyncio.create_task(
-                    self._device_loop(sim_id),
+                    self._device_loop(sim_id, entry),
                     name=f"sim-device-{sim_id}",
                 )
 
@@ -693,7 +819,9 @@ class FleetManager:
         async with self._fleet_lock:
             source = self._get_entry(sim_id).config
             suffix = uuid4().hex[:4]
-            new_device_id = (req.device_id if req and req.device_id else f"{source.device_id[:54]}-copy-{suffix}")
+            new_device_id = (
+                req.device_id if req and req.device_id else f"{source.device_id[:54]}-copy-{suffix}"
+            )
             new_sim_id = new_device_id
             while new_sim_id in self._devices:
                 new_sim_id = f"{new_device_id[:55]}-{uuid4().hex[:4]}"
@@ -703,7 +831,8 @@ class FleetManager:
             cloned.id = new_sim_id
             cloned.device_id = new_device_id
             cloned.name = new_name
-            cloned.http.token = ""  # Each device in ind-ops-mas has its own unique X-Device-Token
+            cloned.http.token = ""
+            cloned.http.headers = sanitize_headers_for_export(source.http.headers)
             cloned.mqtt.password = ""
             cloned.mqtt.topic = default_mqtt_topic(cloned.line_id, new_device_id)
             cloned.mqtt.client_id = f"sim-{new_device_id}"
@@ -722,31 +851,34 @@ class FleetManager:
                 config=cloned,
                 level="info",
                 event="device_cloned",
-                summary=f"已从 {source.device_id} 克隆新模拟设备 {cloned.device_id}（已清空凭据待配对）",
+                summary=f"已从 {source.device_id} 克隆新模拟设备 {cloned.device_id}（已清空凭据与敏感 Header）",
             )
             return self._to_public_view(entry)
 
     async def delete_device(self, sim_id: str) -> str:
         async with self._fleet_lock:
             entry = self._get_entry(sim_id)
-            async with entry.lock:
-                await self._stop_task_unlocked(entry)
-                cfg = entry.config
-                del self._devices[sim_id]
-                self._save_state()
-                self._append_log(
-                    config=cfg,
-                    level="info",
-                    event="device_deleted",
-                    summary=f"已删除模拟设备 {cfg.name} ({cfg.device_id})",
-                )
-                return sim_id
+            cfg = entry.config
+            del self._devices[sim_id]
+            self._save_state()
+
+        async with entry.lock:
+            await self._stop_task_unlocked(entry)
+            self._append_log(
+                config=cfg,
+                level="info",
+                event="device_deleted",
+                summary=f"已删除模拟设备 {cfg.name} ({cfg.device_id})",
+            )
+        return sim_id
 
     async def update_fault(self, sim_id: str, req: FaultUpdateRequest) -> DevicePublicView:
         entry = self._get_entry(sim_id)
         async with entry.lock:
+            self._assert_present(sim_id, entry)
             fault = entry.config.fault
             prev_mode = fault.mode
+            prev_drift_mode = fault.drift_mode
 
             if req.mode is not None:
                 fault.mode = req.mode
@@ -772,7 +904,11 @@ class FleetManager:
                 entry.generator.reset_fault_state()
                 entry.offline_logged = False
             else:
-                if prev_mode != fault.mode or fault.fault_started_at is None:
+                if (
+                    prev_mode != fault.mode
+                    or fault.fault_started_at is None
+                    or (fault.mode == FaultMode.SENSOR_DRIFT and fault.drift_mode != prev_drift_mode)
+                ):
                     fault.fault_started_at = now
                     entry.generator.reset_fault_state()
                     entry.offline_logged = False
@@ -781,10 +917,27 @@ class FleetManager:
                 else:
                     fault.recover_at = None
 
-            if fault.mode == FaultMode.OFFLINE and entry.mqtt_transport is not None:
-                await entry.mqtt_transport.aclose()
-                entry.mqtt_transport = None
-                entry.runtime.mqtt_connected = False
+            # MQTT offline/recovery status signaling aligned with ind-ops-mas DeviceStatusPayload
+            if entry.config.protocol == "mqtt":
+                if fault.mode == FaultMode.OFFLINE and prev_mode != FaultMode.OFFLINE:
+                    await self._publish_mqtt_status_unlocked(
+                        entry,
+                        status_value="offline",
+                        message=f"设备 {entry.config.device_id} 注入离线断连故障，MQTT 即将断开连接。",
+                    )
+                    await self._close_transports(entry)
+                elif prev_mode == FaultMode.OFFLINE and fault.mode == FaultMode.NORMAL:
+                    await self._publish_mqtt_status_unlocked(
+                        entry,
+                        status_value="running",
+                        message=f"设备 {entry.config.device_id} 离线故障已清除，恢复正常运行。",
+                    )
+                    if not entry.runtime.running:
+                        await self._close_transports(entry)
+                elif fault.mode == FaultMode.OFFLINE and entry.mqtt_transport is not None:
+                    await self._close_transports(entry)
+            elif fault.mode == FaultMode.OFFLINE and entry.mqtt_transport is not None:
+                await self._close_transports(entry)
 
             entry.config.updated_at = now
             self._save_state()
@@ -799,7 +952,11 @@ class FleetManager:
                 summary=(
                     f"故障注入已切换为 {fault.mode.value} "
                     f"(severity={fault.severity}, intensity={fault.intensity:.1f}x"
-                    + (f", auto_recover={fault.auto_recover_seconds:.0f}s" if fault.auto_recover_seconds > 0 else "")
+                    + (
+                        f", auto_recover={fault.auto_recover_seconds:.0f}s"
+                        if fault.auto_recover_seconds > 0
+                        else ""
+                    )
                     + f"){override_note}"
                 ),
             )
@@ -827,15 +984,14 @@ class FleetManager:
             if entry is None:
                 continue
             if entry.config.fault.mode != FaultMode.NORMAL or entry.config.fault.metric_overrides:
-                await self.reset_fault(sim_id, clear_overrides=True)
-                affected += 1
+                with contextlib.suppress(FleetError):
+                    await self.reset_fault(sim_id, clear_overrides=True)
+                    affected += 1
         return affected, self.build_summary()
 
     async def reset_defaults(self) -> tuple[FleetSummary, list[DevicePublicView]]:
         async with self._fleet_lock:
-            for entry in list(self._devices.values()):
-                async with entry.lock:
-                    await self._stop_task_unlocked(entry)
+            old_entries = list(self._devices.values())
             self._devices.clear()
             for cfg in build_default_fleet():
                 self._devices[cfg.id] = _ManagedDevice(
@@ -843,47 +999,45 @@ class FleetManager:
                     generator=self._new_generator(),
                 )
             self._save_state()
-            return self.list_devices()
+
+        await self._stop_entries_concurrently(old_entries)
+        return self.list_devices()
 
     def export_templates(self) -> dict[str, Any]:
         return {
             "schema_version": 1,
             "sanitized": True,
             "exported_at": utc_now().isoformat(),
-            "devices": [entry.config.to_sanitized_template() for entry in self._devices.values()],
+            "devices": [entry.config.to_sanitized_template() for entry in list(self._devices.values())],
         }
 
     async def import_templates(
         self,
         req: FleetImportRequest,
     ) -> tuple[int, FleetSummary, list[DevicePublicView]]:
-        async with self._fleet_lock:
-            validated: list[DeviceConfig] = []
-            for idx, raw in enumerate(req.devices):
-                try:
-                    item = dict(raw)
-                    # Strip any accidentally supplied secrets on template import only if missing? No, allow empty or provided valid config.
-                    cfg = DeviceConfig.model_validate(item)
-                    validated.append(cfg)
-                except Exception as exc:
-                    raise FleetError(
-                        422,
-                        "VALIDATION_ERROR",
-                        f"Invalid device template at index {idx}: {exc}",
-                    ) from exc
+        validated: list[DeviceConfig] = []
+        for idx, raw in enumerate(req.devices):
+            try:
+                cfg = DeviceConfig.model_validate(dict(raw))
+                validated.append(cfg)
+            except Exception as exc:
+                raise FleetError(
+                    422,
+                    "VALIDATION_ERROR",
+                    f"Invalid device template at index {idx}: {exc}",
+                ) from exc
 
+        entries_to_stop: list[_ManagedDevice] = []
+        async with self._fleet_lock:
             if req.mode == "replace":
-                for entry in list(self._devices.values()):
-                    async with entry.lock:
-                        await self._stop_task_unlocked(entry)
+                entries_to_stop.extend(self._devices.values())
                 self._devices.clear()
 
             imported_count = 0
             for cfg in validated:
                 existing = self._devices.get(cfg.id)
                 if existing is not None:
-                    async with existing.lock:
-                        await self._stop_task_unlocked(existing)
+                    entries_to_stop.append(existing)
                 self._devices[cfg.id] = _ManagedDevice(
                     config=cfg,
                     generator=self._new_generator(),
@@ -891,8 +1045,10 @@ class FleetManager:
                 imported_count += 1
 
             self._save_state()
-            summary, views = self.list_devices()
-            return imported_count, summary, views
+
+        await self._stop_entries_concurrently(entries_to_stop)
+        summary, views = self.list_devices()
+        return imported_count, summary, views
 
     def list_logs(
         self,
@@ -902,7 +1058,7 @@ class FleetManager:
         limit: int = 120,
     ) -> list[LogEntry]:
         items: list[LogEntry] = []
-        for entry in self._logs:
+        for entry in list(self._logs):
             if sim_id and entry.sim_id != sim_id:
                 continue
             if level and level != "all" and entry.level != level:
@@ -917,11 +1073,31 @@ class FleetManager:
         self._logs.clear()
         return count
 
-    async def shutdown(self) -> None:
-        """Stop all running tasks and close every HTTP/MQTT transport cleanly."""
-        for entry in list(self._devices.values()):
-            async with entry.lock:
-                await self._stop_task_unlocked(entry)
+    async def _stop_entry_safe(self, entry: _ManagedDevice) -> None:
+        async with entry.lock:
+            await self._stop_task_unlocked(entry)
+
+    async def _stop_entries_concurrently(
+        self,
+        entries: list[_ManagedDevice],
+        *,
+        timeout: float = 5.0,
+    ) -> None:
+        if not entries:
+            return
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *(self._stop_entry_safe(e) for e in entries),
+                    return_exceptions=True,
+                ),
+                timeout=timeout,
+            )
+
+    async def shutdown(self, *, timeout: float = 5.0) -> None:
+        """Stop all running tasks and close every HTTP/MQTT transport concurrently with timeout."""
+        entries = list(self._devices.values())
+        await self._stop_entries_concurrently(entries, timeout=timeout)
 
 
 __all__ = ["FleetError", "FleetManager"]

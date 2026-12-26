@@ -14,6 +14,7 @@
     selectedPayload: null,
     activeLogSeq: null,
     editingDevice: null,
+    initialHttpHeadersText: "",
     faultDraftOverrides: {},
     selectedFaultMode: "normal",
     selectedFaultSeverity: "critical",
@@ -470,6 +471,21 @@
     toggleProtocolSections(proto);
   }
 
+  function applyDeviceTypeDefaults(deviceType) {
+    const profiles = state.meta && state.meta.device_type_profiles;
+    const p = profiles && profiles[deviceType];
+    if (!p) return;
+    $("fNomTemp").value = String(p.nominal_temp);
+    $("fThrTemp").value = String(p.temp_threshold);
+    $("fNomVib").value = String(p.nominal_vibration);
+    $("fThrVib").value = String(p.vibration_threshold);
+    $("fNomCurr").value = String(p.nominal_current);
+    $("fThrCurr").value = String(p.current_threshold);
+    $("fNomRpm").value = String(p.nominal_rpm);
+    $("fThrRpmMin").value = p.rpm_min_threshold != null ? String(p.rpm_min_threshold) : "";
+    $("fExtraMetrics").value = JSON.stringify(p.extra_metrics || [], null, 2);
+  }
+
   function openDeviceModal(device = null) {
     state.editingDevice = device;
     $("quickPairInput").value = "";
@@ -493,6 +509,7 @@
       $("fClearHttpToken").checked = false;
       $("fHttpTimeout").value = "5";
       $("fHttpHeaders").value = "";
+      state.initialHttpHeadersText = "";
 
       $("fMqttHost").value = "127.0.0.1";
       $("fMqttPort").value = "1883";
@@ -509,15 +526,7 @@
       $("fMqttTls").checked = false;
       $("fMqttTlsInsecure").checked = false;
 
-      $("fNomTemp").value = "58";
-      $("fThrTemp").value = "75";
-      $("fNomVib").value = "3.2";
-      $("fThrVib").value = "6.0";
-      $("fNomCurr").value = "26.5";
-      $("fThrCurr").value = "38";
-      $("fNomRpm").value = "3200";
-      $("fThrRpmMin").value = "";
-      $("fExtraMetrics").value = "[]";
+      applyDeviceTypeDefaults($("fDeviceType").value);
     } else {
       $("deviceModalTitle").textContent = `编辑 / 配对设备：${device.name}`;
       $("formSimId").value = device.id;
@@ -541,6 +550,7 @@
         device.http.headers && Object.keys(device.http.headers).length
           ? JSON.stringify(device.http.headers)
           : "";
+      state.initialHttpHeadersText = $("fHttpHeaders").value.trim();
 
       $("fMqttHost").value = device.mqtt.broker_host || "127.0.0.1";
       $("fMqttPort").value = String(device.mqtt.broker_port || 1883);
@@ -598,6 +608,9 @@
       if (res.mqtt_broker_host) $("fMqttHost").value = res.mqtt_broker_host;
       if (res.mqtt_broker_port) $("fMqttPort").value = String(res.mqtt_broker_port);
       if (res.mqtt_topic) $("fMqttTopic").value = res.mqtt_topic;
+      if (res.mqtt_use_tls !== null && res.mqtt_use_tls !== undefined) {
+        $("fMqttTls").checked = Boolean(res.mqtt_use_tls);
+      }
       if (res.mqtt_username) $("fMqttUser").value = res.mqtt_username;
       if (res.mqtt_password) {
         $("fMqttPass").value = res.mqtt_password;
@@ -622,9 +635,10 @@
     const simId = $("formSimId").value.trim();
     const protocol = selectedFormProtocol();
 
-    let extraHeaders = {};
     const rawHeaders = $("fHttpHeaders").value.trim();
-    if (rawHeaders) {
+    const headersChanged = !simId || rawHeaders !== state.initialHttpHeadersText;
+    let extraHeaders = {};
+    if (headersChanged && rawHeaders) {
       try {
         extraHeaders = JSON.parse(rawHeaders);
       } catch {
@@ -669,7 +683,6 @@
       protocol,
       interval_seconds: Number($("fInterval").value),
       http_ingest_url: $("fHttpUrl").value.trim(),
-      http_headers: extraHeaders,
       http_timeout_seconds: Number($("fHttpTimeout").value),
       mqtt_broker_host: $("fMqttHost").value.trim(),
       mqtt_broker_port: Number($("fMqttPort").value),
@@ -683,6 +696,10 @@
       mqtt_keepalive: Number($("fMqttKeepalive").value),
       profile,
     };
+
+    if (headersChanged) {
+      body.http_headers = extraHeaders;
+    }
 
     const newToken = $("fHttpToken").value.trim();
     const newPass = $("fMqttPass").value;
@@ -1004,6 +1021,11 @@
     });
 
     // Device Modal form interactions
+    $("fDeviceType").addEventListener("change", (e) => {
+      if (!state.editingDevice) {
+        applyDeviceTypeDefaults(e.target.value);
+      }
+    });
     document.querySelectorAll('input[name="protocol"]').forEach((r) => {
       r.addEventListener("change", () => toggleProtocolSections(r.value));
     });

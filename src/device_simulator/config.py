@@ -21,6 +21,7 @@ class SimulatorSettings:
     port: int = DEFAULT_PORT
     state_file: Path = Path(DEFAULT_STATE_FILE)
     log_capacity: int = DEFAULT_LOG_CAPACITY
+    trusted_hosts: tuple[str, ...] = ()
 
     @classmethod
     def from_env(
@@ -29,6 +30,7 @@ class SimulatorSettings:
         host: str | None = None,
         port: int | None = None,
         state_file: str | Path | None = None,
+        trusted_hosts: tuple[str, ...] | None = None,
     ) -> SimulatorSettings:
         resolved_host = (host or os.environ.get("SIM_HOST") or DEFAULT_HOST).strip() or DEFAULT_HOST
         raw_port = port if port is not None else os.environ.get("SIM_PORT")
@@ -46,10 +48,19 @@ class SimulatorSettings:
         )
         resolved_state = Path(str(raw_state)).expanduser()
 
+        if trusted_hosts is not None:
+            resolved_trusted = tuple(h.strip().lower() for h in trusted_hosts if h.strip())
+        else:
+            raw_trusted = os.environ.get("SIM_TRUSTED_HOSTS", "")
+            resolved_trusted = tuple(
+                part.strip().lower() for part in raw_trusted.split(",") if part.strip()
+            )
+
         return cls(
             host=resolved_host,
             port=resolved_port,
             state_file=resolved_state,
+            trusted_hosts=resolved_trusted,
         )
 
 

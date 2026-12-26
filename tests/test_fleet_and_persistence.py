@@ -79,15 +79,27 @@ req = urllib.request.Request(url, headers={'X-Device-Token': "devtok_py_999"})
     assert res_py.device_id == "motor-05"
     assert res_py.http_token == "devtok_py_999"
 
-    # 5. mqtt:// URI
-    res_uri = parse_quick_pair_text("mqtts://user1:pass1@broker.local:8883/factory/line-a/sensor-01/telemetry")
+    # 5. mqtt:// & mqtts:// URI (including TLS flag & malformed port resilience)
+    res_uri = parse_quick_pair_text(
+        "mqtts://user1:pass1@broker.local:8883/factory/line-a/sensor-01/telemetry"
+    )
     assert res_uri.protocol == "mqtt"
     assert res_uri.mqtt_broker_host == "broker.local"
     assert res_uri.mqtt_broker_port == 8883
+    assert res_uri.mqtt_use_tls is True
+    assert "mqtt_use_tls" in res_uri.fields_found
     assert res_uri.mqtt_username == "user1"
     assert res_uri.mqtt_password == "pass1"
     assert res_uri.device_id == "sensor-01"
     assert res_uri.line_id == "line-a"
+
+    res_bad_port = parse_quick_pair_text(
+        "mqtt://broker.local:99999/factory/line-a/sensor-02/telemetry"
+    )
+    assert res_bad_port.protocol == "mqtt"
+    assert res_bad_port.mqtt_broker_host == "broker.local"
+    assert res_bad_port.mqtt_broker_port == 1883  # falls back safely after warning
+    assert any("端口" in w for w in res_bad_port.warnings)
 
 
 def test_fleet_crud_persistence_restart_and_secret_protection(tmp_path: Path) -> None:
@@ -117,7 +129,12 @@ def test_fleet_crud_persistence_restart_and_secret_protection(tmp_path: Path) ->
                 "protocol": "http",
                 "http_ingest_url": "http://127.0.0.1:8000/api/ingest/http/custom-press-02",
                 "http_token": secret_token,
-                "http_headers": {"X-Custom-Edge": "edge-01", "Authorization": "Bearer raw_hdr_secret"},
+                "http_headers": {
+                    "X-Custom-Edge": "edge-01",
+                    "Authorization": "Bearer raw_hdr_secret",
+                    "X-Custom-Token": "custom_tok_secret_999",
+                    "Cookie": "sid=cookie_secret_val",
+                },
                 "mqtt_password": secret_mqtt_pw,
             },
         )
@@ -129,6 +146,11 @@ def test_fleet_crud_persistence_restart_and_secret_protection(tmp_path: Path) ->
         assert secret_token not in create_resp.text
         assert secret_mqtt_pw not in create_resp.text
         assert "raw_hdr_secret" not in create_resp.text
+        assert "custom_tok_secret_999" not in create_resp.text
+        assert "cookie_secret_val" not in create_resp.text
+        assert created["http"]["headers"]["X-Custom-Edge"] == "edge-01"
+        assert "••••" in created["http"]["headers"]["X-Custom-Token"]
+        assert "••••" in created["http"]["headers"]["Authorization"]
 
         # PATCH with empty/omitted credentials MUST preserve existing secrets
         patch_keep = client.patch(
@@ -154,18 +176,21 @@ def test_fleet_crud_persistence_restart_and_secret_protection(tmp_path: Path) ->
         assert secret_token not in export_resp.text
         assert secret_mqtt_pw not in export_resp.text
         assert "raw_hdr_secret" not in export_resp.text
+        assert "custom_tok_secret_999" not in export_resp.text
+        assert "cookie_secret_val" not in export_resp.text
 
         # Logs MUST NEVER contain plaintext secrets
         logs_resp = client.get("/api/logs")
         assert secret_token not in logs_resp.text
         assert secret_mqtt_pw not in logs_resp.text
 
-        # Clone clears credentials for safety
+        # Clone clears credentials AND all sensitive HTTP headers for safety
         clone_resp = client.post("/api/devices/custom-press-02/clone", json={})
         assert clone_resp.status_code == 201
         cloned = clone_resp.json()
         assert cloned["http"]["has_http_token"] is False
         assert cloned["mqtt"]["has_mqtt_password"] is False
+        assert cloned["http"]["headers"] == {"X-Custom-Edge": "edge-01"}
 
     # Simulate full server restart from persisted JSON file
     with TestClient(create_app(settings)) as client2:

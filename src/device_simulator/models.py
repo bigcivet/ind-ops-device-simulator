@@ -21,6 +21,11 @@ METRIC_KEY_PATTERN: Final[str] = r"^[a-z][a-z0-9_]{1,47}$"
 _METRIC_KEY_RE: Final[re.Pattern[str]] = re.compile(METRIC_KEY_PATTERN)
 _HEADER_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9-]+$")
 
+MAX_HTTP_TOKEN_LENGTH: Final[int] = 512
+MAX_HTTP_HEADERS_COUNT: Final[int] = 32
+MAX_HTTP_HEADER_KEY_LENGTH: Final[int] = 128
+MAX_HTTP_HEADER_VALUE_LENGTH: Final[int] = 2048
+
 BUILTIN_METRIC_KEYS: Final[tuple[str, ...]] = (
     "temperature",
     "vibration",
@@ -47,16 +52,28 @@ FORBIDDEN_METRIC_KEYS: Final[frozenset[str]] = frozenset(
     }
 )
 
-SENSITIVE_HEADER_KEYS: Final[frozenset[str]] = frozenset(
+SENSITIVE_HEADER_EXACT: Final[frozenset[str]] = frozenset(
     {
         "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
         "x-device-token",
         "x-api-key",
         "api-key",
         "x-auth-token",
-        "cookie",
-        "proxy-authorization",
     }
+)
+
+SENSITIVE_HEADER_KEYWORDS: Final[tuple[str, ...]] = (
+    "token",
+    "secret",
+    "key",
+    "password",
+    "passwd",
+    "auth",
+    "credential",
+    "cookie",
 )
 
 # Physical clamping limits aligned with ind-ops-mas TelemetryPayload / HttpTelemetryIngestRequest
@@ -134,7 +151,7 @@ FAULT_MODE_META: Final[dict[str, dict[str, str]]] = {
     FaultMode.OFFLINE.value: {
         "label": "设备离线断连",
         "short": "离线断连",
-        "description": "暂停遥测上报并断开 MQTT 连接，触发平台离线告警",
+        "description": "MQTT 主动发布离线状态并断连触发 comm_loss；HTTP 暂停遥测上报",
     },
     FaultMode.COMPOUND_CRITICAL.value: {
         "label": "复合高危故障",
@@ -147,6 +164,16 @@ FAULT_MODE_META: Final[dict[str, dict[str, str]]] = {
 def utc_now() -> datetime:
     """Return timezone-aware UTC datetime."""
     return datetime.now(timezone.utc)
+
+
+def is_sensitive_header_name(name: str) -> bool:
+    """Unified predicate identifying HTTP headers that may carry credentials or tokens."""
+    lower = name.strip().lower()
+    if not lower:
+        return False
+    if lower in SENSITIVE_HEADER_EXACT:
+        return True
+    return any(kw in lower for kw in SENSITIVE_HEADER_KEYWORDS)
 
 
 def mask_secret(secret: str | None) -> str:
@@ -162,14 +189,29 @@ def mask_secret(secret: str | None) -> str:
 
 
 def sanitize_headers_for_export(headers: dict[str, str]) -> dict[str, str]:
-    """Strip headers that may hold credentials before exporting templates."""
-    cleaned: dict[str, str] = {}
-    for key, val in headers.items():
-        lower = key.strip().lower()
-        if lower in SENSITIVE_HEADER_KEYS or "token" in lower or "secret" in lower or "key" in lower:
-            continue
-        cleaned[key] = val
-    return cleaned
+    """Strip all sensitive HTTP headers before exporting templates or cloning devices."""
+    return {
+        key: val
+        for key, val in headers.items()
+        if not is_sensitive_header_name(key)
+    }
+
+
+def validate_http_token(value: Any) -> str:
+    """Strictly validate an HTTP token before whitespace stripping (reject CR/LF/control/non-ASCII)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("http_token must be a string.")
+    if len(value) > MAX_HTTP_TOKEN_LENGTH:
+        raise ValueError(f"http_token exceeds maximum length ({MAX_HTTP_TOKEN_LENGTH}).")
+    for ch in value:
+        code = ord(ch)
+        if ch in ("\r", "\n") or code < 32 or code >= 127:
+            raise ValueError(
+                "http_token must contain printable ASCII characters only (no CR, LF, or control characters)."
+            )
+    return value.strip()
 
 
 def validate_http_url(url: str, *, allow_empty: bool = False) -> str:
@@ -221,6 +263,16 @@ def default_mqtt_topic(line_id: str, device_id: str, *, canonical: bool = False)
     return f"factory/{line_id}/{device_id}/telemetry"
 
 
+def derive_mqtt_status_topic(telemetry_topic: str, line_id: str, device_id: str) -> str:
+    """Derive the ind-ops-mas MQTT status channel topic matching the device's telemetry topic."""
+    cleaned = telemetry_topic.strip()
+    if cleaned.endswith("/telemetry"):
+        candidate = f"{cleaned[:-len('/telemetry')]}/status"
+        if re.fullmatch(MQTT_TOPIC_PATTERN, candidate) and "+" not in candidate and "#" not in candidate:
+            return candidate
+    return f"factory/{line_id}/device/{device_id}/status"
+
+
 def _validate_finite_float(value: Any, *, field_name: str = "value") -> float:
     if isinstance(value, bool):
         raise ValueError(f"{field_name} must be a finite number, not boolean.")
@@ -233,15 +285,36 @@ def _validate_finite_float(value: Any, *, field_name: str = "value") -> float:
     return num
 
 
-def _validate_header_map(raw: dict[str, str]) -> dict[str, str]:
+def _validate_header_map(raw: Any, *, allow_mask_bullet: bool = False) -> dict[str, str]:
+    """Validate HTTP headers before stripping (reject CR/LF, control chars, non-ASCII, excess size)."""
+    if not isinstance(raw, dict):
+        raise ValueError("http_headers must be a JSON object mapping header names to strings.")
+    if len(raw) > MAX_HTTP_HEADERS_COUNT:
+        raise ValueError(f"http_headers cannot contain more than {MAX_HTTP_HEADERS_COUNT} entries.")
     cleaned: dict[str, str] = {}
-    for k, v in raw.items():
-        key = str(k).strip()
-        val = str(v).strip()
-        if not key or not _HEADER_NAME_RE.fullmatch(key):
-            raise ValueError(f"Invalid HTTP header name: {k!r}.")
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
-            raise ValueError(f"Invalid control character in HTTP header {key!r}.")
+    for raw_k, raw_v in raw.items():
+        if not isinstance(raw_k, str) or not isinstance(raw_v, str):
+            raise ValueError("HTTP header names and values must be strings.")
+        for ch in raw_k:
+            code = ord(ch)
+            if ch in ("\r", "\n") or code < 32 or code >= 127:
+                raise ValueError(f"Invalid control or non-ASCII character in HTTP header name: {raw_k!r}.")
+        for ch in raw_v:
+            code = ord(ch)
+            if allow_mask_bullet and ch == "•" and is_sensitive_header_name(raw_k):
+                continue
+            if ch in ("\r", "\n") or code < 32 or code >= 127:
+                raise ValueError(
+                    f"Invalid control or non-ASCII character in HTTP header value for {raw_k!r}."
+                )
+        key = raw_k.strip()
+        val = raw_v.strip()
+        if not key or len(key) > MAX_HTTP_HEADER_KEY_LENGTH or not _HEADER_NAME_RE.fullmatch(key):
+            raise ValueError(f"Invalid HTTP header name: {raw_k!r}.")
+        if len(val) > MAX_HTTP_HEADER_VALUE_LENGTH:
+            raise ValueError(
+                f"HTTP header value for {key!r} exceeds maximum length ({MAX_HTTP_HEADER_VALUE_LENGTH})."
+            )
         cleaned[key] = val
     return cleaned
 
@@ -372,7 +445,7 @@ class HttpTransportConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     ingest_url: str = ""
-    token: str = ""
+    token: str = Field(default="", max_length=MAX_HTTP_TOKEN_LENGTH)
     headers: dict[str, str] = Field(default_factory=dict)
     timeout_seconds: float = Field(default=5.0, ge=0.5, le=30.0)
 
@@ -381,9 +454,16 @@ class HttpTransportConfig(BaseModel):
     def _check_url(cls, value: str) -> str:
         return validate_http_url(value, allow_empty=True)
 
-    @field_validator("headers")
+    @field_validator("token", mode="before")
     @classmethod
-    def _check_headers(cls, value: dict[str, str]) -> dict[str, str]:
+    def _check_token(cls, value: Any) -> str:
+        return validate_http_token(value)
+
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _check_headers(cls, value: Any) -> dict[str, str]:
+        if value is None:
+            return {}
         return _validate_header_map(value)
 
 
@@ -541,9 +621,11 @@ class DevicePublicView(BaseModel):
         cls,
         config: DeviceConfig,
         runtime: DeviceRuntimeSnapshot,
+        *,
+        fault_override: FaultConfig | None = None,
     ) -> DevicePublicView:
         masked_headers = {
-            k: (mask_secret(v) if k.lower() in SENSITIVE_HEADER_KEYS else v)
+            k: (mask_secret(v) if is_sensitive_header_name(k) else v)
             for k, v in config.http.headers.items()
         }
         return cls(
@@ -576,7 +658,7 @@ class DevicePublicView(BaseModel):
                 keepalive=config.mqtt.keepalive,
             ),
             profile=config.profile,
-            fault=config.fault,
+            fault=fault_override if fault_override is not None else config.fault,
             runtime=runtime,
             created_at=config.created_at,
             updated_at=config.updated_at,
@@ -622,7 +704,7 @@ class DeviceCreateRequest(BaseModel):
     interval_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
 
     http_ingest_url: str = ""
-    http_token: str = ""
+    http_token: str = Field(default="", max_length=MAX_HTTP_TOKEN_LENGTH)
     http_headers: dict[str, str] = Field(default_factory=dict)
     http_timeout_seconds: float = Field(default=5.0, ge=0.5, le=30.0)
 
@@ -645,9 +727,16 @@ class DeviceCreateRequest(BaseModel):
     def _check_http_url(cls, value: str) -> str:
         return validate_http_url(value, allow_empty=True)
 
-    @field_validator("http_headers")
+    @field_validator("http_token", mode="before")
     @classmethod
-    def _check_http_headers(cls, value: dict[str, str]) -> dict[str, str]:
+    def _check_http_token(cls, value: Any) -> str:
+        return validate_http_token(value)
+
+    @field_validator("http_headers", mode="before")
+    @classmethod
+    def _check_http_headers(cls, value: Any) -> dict[str, str]:
+        if value is None:
+            return {}
         return _validate_header_map(value)
 
     @field_validator("mqtt_topic")
@@ -675,7 +764,7 @@ class DeviceUpdateRequest(BaseModel):
     interval_seconds: float | None = Field(default=None, ge=0.5, le=60.0)
 
     http_ingest_url: str | None = None
-    http_token: str | None = None
+    http_token: str | None = Field(default=None, max_length=MAX_HTTP_TOKEN_LENGTH)
     clear_http_token: bool = False
     http_headers: dict[str, str] | None = None
     http_timeout_seconds: float | None = Field(default=None, ge=0.5, le=30.0)
@@ -702,12 +791,19 @@ class DeviceUpdateRequest(BaseModel):
             return None
         return validate_http_url(value, allow_empty=True)
 
-    @field_validator("http_headers")
+    @field_validator("http_token", mode="before")
     @classmethod
-    def _check_http_headers(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+    def _check_http_token(cls, value: Any) -> str | None:
         if value is None:
             return None
-        return _validate_header_map(value)
+        return validate_http_token(value)
+
+    @field_validator("http_headers", mode="before")
+    @classmethod
+    def _check_http_headers(cls, value: Any) -> dict[str, str] | None:
+        if value is None:
+            return None
+        return _validate_header_map(value, allow_mask_bullet=True)
 
     @field_validator("mqtt_topic")
     @classmethod
@@ -781,6 +877,7 @@ class QuickPairResponse(BaseModel):
     mqtt_broker_host: str | None = None
     mqtt_broker_port: int | None = None
     mqtt_topic: str | None = None
+    mqtt_use_tls: bool | None = None
     mqtt_username: str | None = None
     mqtt_password: str | None = None
     fields_found: list[str] = Field(default_factory=list)
@@ -861,9 +958,14 @@ __all__ = [
     "FAULT_MODE_META",
     "FORBIDDEN_METRIC_KEYS",
     "LINE_ID_PATTERN",
+    "MAX_HTTP_HEADERS_COUNT",
+    "MAX_HTTP_HEADER_KEY_LENGTH",
+    "MAX_HTTP_HEADER_VALUE_LENGTH",
+    "MAX_HTTP_TOKEN_LENGTH",
     "METRIC_KEY_PATTERN",
     "MQTT_TOPIC_PATTERN",
-    "SENSITIVE_HEADER_KEYS",
+    "SENSITIVE_HEADER_EXACT",
+    "SENSITIVE_HEADER_KEYWORDS",
     "SIM_ID_PATTERN",
     "BatchActionResponse",
     "CloneDeviceRequest",
@@ -897,9 +999,12 @@ __all__ = [
     "SendOnceResponse",
     "TelemetryProfile",
     "default_mqtt_topic",
+    "derive_mqtt_status_topic",
+    "is_sensitive_header_name",
     "mask_secret",
     "sanitize_headers_for_export",
     "utc_now",
+    "validate_http_token",
     "validate_http_url",
     "validate_mqtt_topic",
 ]

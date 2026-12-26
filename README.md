@@ -30,13 +30,16 @@
    - `pressure_drop`：液压/油压/气压骤降 / 泄漏
    - `sensor_drift`：传感器漂移 / 数值定值冻结（`drift` / `freeze` 可切换）
    - `packet_loss`：间歇丢包 / 通信抖动（可配丢包率 `5% ~ 95%`）
-   - `offline`：设备离线断连（暂停上报并断开 MQTT 连接，触发离线告警）
+   - `offline`：设备离线断连：
+     - **MQTT 设备**：向对应状态主题（`factory/{line_id}/{device_id}/status` 或标准 5 段式 `factory/{line_id}/device/{device_id}/status`）主动发布 `DeviceStatusPayload(status="offline")` 后干净断开连接并暂停遥测，直接触发 `ind-ops-mas` 的 `comm_loss` 严重告警；恢复 `normal` 时自动补发 `status="running"` 状态报文并恢复上报。
+     - **HTTP 设备**：因 `POST /api/ingest/http/{device_id}` 仅负责遥测入库，进入 `offline` 后将停止发送 HTTP 遥测心跳请求，直至恢复正常。
    - `compound_critical`：复合高危故障（高温 + 强振 + 过流联动，一键触发多智能体深度诊断与人工审批）
    - 配套支持：**严重度档位**（`warning` / `critical`）、**强度倍率**（`0.5x ~ 3.0x`）、**自动恢复定时**（秒，`0` 表示持续保持）、**手动指标覆盖**（对任意核心或专属指标设定 `fixed` 精确值或 `offset` 偏置）以及**一键恢复正常**。
 
-4. **凭据脱敏与本地持久化**
-   - 设备集持久化至 `data/device_simulator_fleet.json`（已纳入 `.gitignore`）。
-   - `http_token` 与 `mqtt_password` 绝不写入日志、错误摘要、导出模板或以明文返回至 API（仅返回 `has_http_token` / `http_token_masked`、`has_mqtt_password`）；编辑留空默认保留原密钥，支持显式勾选清除；所有 `/api/*` 响应附带 `Cache-Control: no-store`。
+4. **凭据脱敏、本机 CSRF/DNS Rebinding 防护与本地持久化**
+   - 设备集持久化至 `data/device_simulator_fleet.json`（已纳入 `.gitignore`，写盘采用文件锁 + 原子替换）。
+   - `http_token`、`mqtt_password` 以及所有自定义敏感 HTTP Header（如 `Authorization`、`Cookie`、`X-API-Key`、`X-*-Token` 等）绝不写入日志、错误摘要、导出模板或以明文返回至 API（仅返回掩码与配置标记）；编辑留空或未修改原掩码时自动保留原密钥，支持显式勾选清除；所有 `/api/*` 响应附带 `Cache-Control: no-store`。
+   - `/api/*` 写操作默认拦截跨站请求（`Sec-Fetch-Site: cross-site` 与非同源 `Origin` 返回 `403`），监听在 loopback 地址时自动校验 `Host` 头防 DNS Rebinding（可通过环境变量 `SIM_TRUSTED_HOSTS` 追加信任主机名）。
 
 ---
 

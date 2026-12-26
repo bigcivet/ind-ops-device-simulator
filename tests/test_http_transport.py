@@ -181,3 +181,121 @@ def test_http_error_never_leaks_token_into_logs() -> None:
 def test_http_url_scheme_and_format_validation_rejects_unsafe_urls(bad_url: str) -> None:
     with pytest.raises(ValueError):
         validate_http_url(bad_url)
+
+
+def test_http_bounded_streaming_response_caps_memory() -> None:
+    chunks_yielded = 0
+
+    class _OversizedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal chunks_yielded
+            # 32 chunks * 16 KiB = 512 KiB (> 64 KiB cap)
+            for _ in range(32):
+                chunks_yielded += 1
+                yield b"A" * 16_384
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_OversizedStream())
+
+    async def _run() -> None:
+        cfg = HttpTransportConfig(
+            ingest_url="http://127.0.0.1:8000/api/ingest/http/sim-cnc-01",
+            token="devtok_stream_1234",
+        )
+        transport = HttpDeviceTransport(cfg, transport=httpx.MockTransport(_handler))
+        try:
+            res = await transport.send({"temperature": 55.0})
+            assert res.ok is True
+            assert res.status_code == 200
+            assert "截断" in res.summary
+            assert chunks_yielded <= 6  # stopped right at 64 KiB boundary
+        finally:
+            await transport.aclose()
+
+    asyncio.run(_run())
+
+
+def test_http_sensitive_headers_dedup_redaction_and_non_destructive_edit(tmp_path: Path) -> None:
+    captured_requests: list[httpx.Request] = []
+    auth_secret = "Bearer super_secret_auth_token_7788"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        if request.url.path.endswith("/fail401"):
+            return httpx.Response(401, text=f"Rejected header: {auth_secret}")
+        return httpx.Response(200, json={"ok": True, "health_score": 95.0, "device_status": "running"})
+
+    settings = SimulatorSettings(state_file=tmp_path / "fleet.json")
+    app = create_app(settings, http_transport_override=httpx.MockTransport(_handler))
+
+    with TestClient(app) as client:
+        # Configure lowercase x-device-token alongside http_token and Authorization
+        patch = client.patch(
+            "/api/devices/sim-cnc-01",
+            json={
+                "http_ingest_url": "http://127.0.0.1:8000/api/ingest/http/sim-cnc-01",
+                "http_token": "devtok_authoritative_123",
+                "http_headers": {
+                    "x-device-token": "stale_lowercase_dup",
+                    "Authorization": auth_secret,
+                    "X-Site": "hall-1",
+                },
+            },
+        )
+        assert patch.status_code == 200
+        masked_headers = patch.json()["http"]["headers"]
+        assert "super_secret_auth_token_7788" not in patch.text
+
+        # Send once: verify no duplicate x-device-token and authoritative token wins
+        r1 = client.post("/api/devices/sim-cnc-01/send-once")
+        assert r1.status_code == 200
+        req1 = captured_requests[-1]
+        token_headers = [v for k, v in req1.headers.raw if k.lower() == b"x-device-token"]
+        assert token_headers == [b"devtok_authoritative_123"]
+        assert req1.headers["authorization"] == auth_secret
+
+        # Edit another field AND submit back masked headers (simulating UI form save) -> real Authorization preserved!
+        patch2 = client.patch(
+            "/api/devices/sim-cnc-01",
+            json={
+                "name": "CNC Renamed",
+                "http_headers": masked_headers,
+            },
+        )
+        assert patch2.status_code == 200
+        client.post("/api/devices/sim-cnc-01/send-once")
+        assert captured_requests[-1].headers["authorization"] == auth_secret
+
+        # Remote 401 echoing Authorization must be redacted in response summary & logs
+        client.patch(
+            "/api/devices/sim-cnc-01",
+            json={"http_ingest_url": "http://127.0.0.1:8000/api/ingest/http/fail401"},
+        )
+        r_fail = client.post("/api/devices/sim-cnc-01/send-once")
+        assert r_fail.status_code == 200
+        assert r_fail.json()["ok"] is False
+        assert "super_secret_auth_token_7788" not in r_fail.text
+        assert "[REDACTED]" in r_fail.json()["summary"]
+        logs_text = client.get("/api/logs").text
+        assert "super_secret_auth_token_7788" not in logs_text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"http_token": "tok_trailing_crlf\r\n"},
+        {"http_token": "tok_inline\nX-Evil: 1"},
+        {"http_token": "tok_non_ascii_中文"},
+        {"http_headers": {"X-Test": "val_trailing_crlf\r\n"}},
+        {"http_headers": {"X-Test\r\n": "val"}},
+        {"http_headers": {f"X-H-{i}": "v" for i in range(33)}},
+    ],
+)
+def test_http_token_and_header_crlf_and_limit_validation_returns_422(
+    tmp_path: Path,
+    payload: dict[str, Any],
+) -> None:
+    settings = SimulatorSettings(state_file=tmp_path / "fleet.json")
+    with TestClient(create_app(settings)) as client:
+        resp = client.patch("/api/devices/sim-cnc-01", json=payload)
+        assert resp.status_code == 422

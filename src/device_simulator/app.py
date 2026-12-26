@@ -1,11 +1,13 @@
-"""FastAPI application factory, REST API routes, no-store headers, and static UI serving."""
+"""FastAPI application factory, CSRF/DNS-rebinding guards, REST API routes, and static UI serving."""
 
 from __future__ import annotations
 
+import ipaddress
+import urllib.parse
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 import httpx
 from fastapi import FastAPI, Query, Request, status
@@ -31,10 +33,83 @@ from device_simulator.models import (
     SendOnceResponse,
     utc_now,
 )
-from device_simulator.presets import DEVICE_TYPE_DEFAULTS
+from device_simulator.presets import DEVICE_TYPE_DEFAULTS, device_type_profiles_catalog
 from device_simulator.quick_pair import parse_quick_pair_text
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+_WRITE_METHODS: Final[frozenset[str]] = frozenset({"POST", "PATCH", "PUT", "DELETE"})
+_LOOPBACK_BIND_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+def _is_loopback_bind(host: str) -> bool:
+    cleaned = host.strip().lower()
+    if cleaned in _LOOPBACK_BIND_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(cleaned.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_host_and_port(raw_host: str, *, default_port: int) -> tuple[str | None, int | None]:
+    cleaned = raw_host.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return None, None
+    try:
+        parsed = urllib.parse.urlsplit(f"http://{cleaned}")
+        port = parsed.port
+    except ValueError:
+        return None, None
+    if parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return None, None
+    if not parsed.hostname:
+        return None, None
+    return parsed.hostname.lower(), (port if port is not None else default_port)
+
+
+def _is_allowed_loopback_host(hostname: str, trusted_hosts: tuple[str, ...]) -> bool:
+    lower = hostname.lower()
+    if lower in ("localhost", "testserver") or lower in trusted_hosts:
+        return True
+    try:
+        return ipaddress.ip_address(lower).is_loopback
+    except ValueError:
+        return False
+
+
+def _origin_matches_host(origin: str, request_host: str, request_scheme: str) -> bool:
+    cleaned_origin = origin.strip()
+    if not cleaned_origin or cleaned_origin.lower() == "null":
+        return False
+    try:
+        parsed_origin = urllib.parse.urlsplit(cleaned_origin)
+        origin_port = parsed_origin.port
+    except ValueError:
+        return False
+
+    origin_scheme = parsed_origin.scheme.lower()
+    if origin_scheme not in ("http", "https") or not parsed_origin.hostname:
+        return False
+    if parsed_origin.path not in ("", "/") or parsed_origin.query or parsed_origin.fragment:
+        return False
+
+    origin_default_port = 443 if origin_scheme == "https" else 80
+    eff_origin_port = origin_port if origin_port is not None else origin_default_port
+
+    req_default_port = 443 if request_scheme.lower() == "https" else 80
+    req_host, eff_req_port = _parse_host_and_port(request_host, default_port=req_default_port)
+    if req_host is None or eff_req_port is None:
+        return False
+
+    return parsed_origin.hostname.lower() == req_host and eff_origin_port == eff_req_port
+
+
+def _forbidden_api(error_code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_403_FORBIDDEN,
+        content={"ok": False, "error_code": error_code, "message": message},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def create_app(
@@ -72,10 +147,48 @@ def create_app(
     app.state.settings = cfg
     app.state.fleet = manager
 
+    loopback_bound = _is_loopback_bind(cfg.host)
+
     @app.middleware("http")
-    async def _no_store_api_headers(request: Request, call_next: Callable[..., Any]) -> Any:
+    async def _security_and_no_store_middleware(
+        request: Request,
+        call_next: Callable[..., Any],
+    ) -> Any:
+        is_api = request.url.path.startswith("/api/")
+        if is_api:
+            raw_host = request.headers.get("host", "")
+            req_scheme = request.url.scheme or "http"
+            req_default_port = 443 if req_scheme == "https" else 80
+
+            # 1. DNS Rebinding protection when bound to loopback
+            if loopback_bound and raw_host:
+                parsed_host, _ = _parse_host_and_port(raw_host, default_port=req_default_port)
+                if parsed_host is None or not _is_allowed_loopback_host(
+                    parsed_host, cfg.trusted_hosts
+                ):
+                    return _forbidden_api(
+                        "FORBIDDEN_HOST",
+                        "Untrusted Host header rejected by local DNS rebinding protection.",
+                    )
+
+            # 2. Cross-site CSRF protection on API state-changing methods
+            if request.method.upper() in _WRITE_METHODS:
+                sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+                if sec_fetch_site == "cross-site":
+                    return _forbidden_api(
+                        "CSRF_BLOCKED",
+                        "Cross-site write request rejected (Sec-Fetch-Site: cross-site).",
+                    )
+
+                origin = request.headers.get("origin")
+                if origin is not None and not _origin_matches_host(origin, raw_host, req_scheme):
+                    return _forbidden_api(
+                        "CSRF_ORIGIN_MISMATCH",
+                        "Write request Origin header does not match Host.",
+                    )
+
         response = await call_next(request)
-        if request.url.path.startswith("/api/"):
+        if is_api:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -111,11 +224,13 @@ def create_app(
             "version": __version__,
             "fault_modes": FAULT_MODE_META,
             "device_types": DEVICE_TYPE_DEFAULTS,
+            "device_type_profiles": device_type_profiles_catalog(),
             "protocol_contract": {
                 "http_path_template": "/api/ingest/http/{device_id}",
                 "http_auth_header": "X-Device-Token",
                 "mqtt_default_topic_template": "factory/{line_id}/{device_id}/telemetry",
                 "mqtt_canonical_topic_template": "factory/{line_id}/device/{device_id}/telemetry",
+                "mqtt_status_topic_template": "factory/{line_id}/{device_id}/status",
                 "core_metrics": ["temperature", "vibration", "current", "rpm"],
             },
         }

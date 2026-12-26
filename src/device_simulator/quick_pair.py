@@ -125,6 +125,7 @@ def parse_quick_pair_text(raw_text: str) -> QuickPairResponse:
     mqtt_broker_host: str | None = None
     mqtt_broker_port: int | None = None
     mqtt_topic: str | None = None
+    mqtt_use_tls: bool | None = None
     mqtt_username: str | None = None
     mqtt_password: str | None = None
 
@@ -178,12 +179,18 @@ def parse_quick_pair_text(raw_text: str) -> QuickPairResponse:
         if cand_host:
             mqtt_broker_host = cand_host
 
-        raw_port = source.get("mqtt_port") if source.get("mqtt_port") is not None else source.get("broker_port")
+        raw_port = (
+            source.get("mqtt_port")
+            if source.get("mqtt_port") is not None
+            else source.get("broker_port")
+        )
         if raw_port is not None and not isinstance(raw_port, bool):
             try:
                 p = int(raw_port)
                 if 1 <= p <= 65535:
                     mqtt_broker_port = p
+                else:
+                    warnings.append("忽略无效 MQTT 端口（需在 1..65535 范围内）。")
             except (TypeError, ValueError):
                 warnings.append("忽略无效 MQTT 端口。")
 
@@ -193,6 +200,10 @@ def parse_quick_pair_text(raw_text: str) -> QuickPairResponse:
                 mqtt_topic = validate_mqtt_topic(cand_topic)
             except ValueError as exc:
                 warnings.append(f"忽略无效 MQTT Topic: {exc}")
+
+        raw_tls = source.get("mqtt_use_tls") if "mqtt_use_tls" in source else source.get("use_tls")
+        if isinstance(raw_tls, bool):
+            mqtt_use_tls = raw_tls
 
         mqtt_username = _clean_scalar(source.get("mqtt_username") or source.get("username"))
         mqtt_password = _clean_scalar(source.get("mqtt_password") or source.get("password"))
@@ -225,30 +236,47 @@ def parse_quick_pair_text(raw_text: str) -> QuickPairResponse:
             detected_format = "python_http"
             protocol = "http"
 
-        # Extract mqtt:// URI if present
+        # Extract mqtt:// / mqtts:// URI if present
         mq_uri_match = _MQTT_URI_RE.search(text)
         if mq_uri_match:
             if detected_format == "plain_text":
                 detected_format = "mqtt_uri"
-            parsed_uri = urllib.parse.urlsplit(mq_uri_match.group(0))
-            if parsed_uri.hostname and not mqtt_broker_host:
-                mqtt_broker_host = parsed_uri.hostname
-            if parsed_uri.port and not mqtt_broker_port:
-                mqtt_broker_port = parsed_uri.port
-            elif not mqtt_broker_port:
-                mqtt_broker_port = 8883 if parsed_uri.scheme.lower() == "mqtts" else 1883
-            if parsed_uri.username and not mqtt_username:
-                mqtt_username = urllib.parse.unquote(parsed_uri.username)
-            if parsed_uri.password and not mqtt_password:
-                mqtt_password = urllib.parse.unquote(parsed_uri.password)
-            path_topic = parsed_uri.path.lstrip("/")
-            if path_topic and not mqtt_topic:
+            try:
+                parsed_uri = urllib.parse.urlsplit(mq_uri_match.group(0))
+            except ValueError as exc:
+                parsed_uri = None
+                warnings.append(f"忽略无效 MQTT URI: {exc}")
+
+            if parsed_uri is not None:
+                is_tls_uri = parsed_uri.scheme.lower() == "mqtts"
+                if is_tls_uri:
+                    mqtt_use_tls = True
+                if parsed_uri.hostname and not mqtt_broker_host:
+                    mqtt_broker_host = parsed_uri.hostname
                 try:
-                    mqtt_topic = validate_mqtt_topic(path_topic)
-                except ValueError as exc:
-                    warnings.append(f"忽略无效 MQTT Topic: {exc}")
-            if protocol is None:
-                protocol = "mqtt"
+                    uri_port = parsed_uri.port
+                except ValueError:
+                    uri_port = None
+                    warnings.append("忽略无效 MQTT URI 端口（需在 1..65535 范围内）。")
+                if uri_port is not None:
+                    if 1 <= uri_port <= 65535 and not mqtt_broker_port:
+                        mqtt_broker_port = uri_port
+                    elif not (1 <= uri_port <= 65535):
+                        warnings.append("忽略无效 MQTT URI 端口（需在 1..65535 范围内）。")
+                elif not mqtt_broker_port:
+                    mqtt_broker_port = 8883 if is_tls_uri else 1883
+                if parsed_uri.username and not mqtt_username:
+                    mqtt_username = urllib.parse.unquote(parsed_uri.username)
+                if parsed_uri.password and not mqtt_password:
+                    mqtt_password = urllib.parse.unquote(parsed_uri.password)
+                path_topic = parsed_uri.path.lstrip("/")
+                if path_topic and not mqtt_topic:
+                    try:
+                        mqtt_topic = validate_mqtt_topic(path_topic)
+                    except ValueError as exc:
+                        warnings.append(f"忽略无效 MQTT Topic: {exc}")
+                if protocol is None:
+                    protocol = "mqtt"
 
         # Extract HTTP URL
         http_match = _HTTP_URL_RE.search(text)
@@ -295,11 +323,18 @@ def parse_quick_pair_text(raw_text: str) -> QuickPairResponse:
                     p = int(v)
                     if 1 <= p <= 65535:
                         mqtt_broker_port = p
+                    else:
+                        warnings.append("忽略无效 MQTT 端口（需在 1..65535 范围内）。")
                 except ValueError:
-                    pass
+                    warnings.append("忽略无效 MQTT 端口。")
             elif k in ("mqtt_topic", "topic") and not mqtt_topic:
                 with contextlib.suppress(ValueError):
                     mqtt_topic = validate_mqtt_topic(v)
+            elif k in ("mqtt_use_tls", "use_tls") and mqtt_use_tls is None:
+                if v.lower() in ("true", "1", "yes"):
+                    mqtt_use_tls = True
+                elif v.lower() in ("false", "0", "no"):
+                    mqtt_use_tls = False
             elif k in ("mqtt_username", "username") and not mqtt_username:
                 mqtt_username = v
             elif k in ("mqtt_password", "password") and not mqtt_password:
@@ -346,6 +381,7 @@ def parse_quick_pair_text(raw_text: str) -> QuickPairResponse:
         "mqtt_broker_host": mqtt_broker_host,
         "mqtt_broker_port": mqtt_broker_port,
         "mqtt_topic": mqtt_topic,
+        "mqtt_use_tls": mqtt_use_tls,
         "mqtt_username": mqtt_username,
         "mqtt_password": mqtt_password,
     }
@@ -368,6 +404,7 @@ def parse_quick_pair_text(raw_text: str) -> QuickPairResponse:
         mqtt_broker_host=mqtt_broker_host,
         mqtt_broker_port=mqtt_broker_port,
         mqtt_topic=mqtt_topic,
+        mqtt_use_tls=mqtt_use_tls,
         mqtt_username=mqtt_username,
         mqtt_password=mqtt_password,
         fields_found=fields_found,

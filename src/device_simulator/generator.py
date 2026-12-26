@@ -50,6 +50,8 @@ LOAD_EXTRA_KEYS: Final[frozenset[str]] = frozenset(
     }
 )
 
+MAX_SAFE_EXTRA_MAGNITUDE: Final[float] = 1e9
+
 
 @dataclass(frozen=True)
 class GeneratedTelemetry:
@@ -98,11 +100,21 @@ class GeneratedTelemetry:
 
 
 def _clamp(value: float, low: float | None, high: float | None) -> float:
+    if not math.isfinite(value):
+        if low is not None and math.isfinite(low):
+            return low
+        return 0.0
     if low is not None:
         value = max(low, value)
     if high is not None:
         value = min(high, value)
     return value
+
+
+def _safe_finite(value: float, fallback: float = 0.0) -> float:
+    if not math.isfinite(value):
+        return fallback if math.isfinite(fallback) else 0.0
+    return max(-MAX_SAFE_EXTRA_MAGNITUDE, min(MAX_SAFE_EXTRA_MAGNITUDE, value))
 
 
 def assess_health(
@@ -201,6 +213,7 @@ class DeviceTelemetryGenerator:
         self._step = 0
         self._fault_step = 0
         self._active_mode: FaultMode = FaultMode.NORMAL
+        self._active_drift_mode: str = "drift"
         self._phase = self._rng.uniform(0.0, 2.0 * math.pi)
         self._last_sample: tuple[float, float, float, float, dict[str, float]] | None = None
         self._frozen_sample: tuple[float, float, float, float, dict[str, float]] | None = None
@@ -227,8 +240,11 @@ class DeviceTelemetryGenerator:
         profile = config.profile
         fault = config.fault
 
-        if fault.mode != self._active_mode:
+        if fault.mode != self._active_mode or (
+            fault.mode == FaultMode.SENSOR_DRIFT and fault.drift_mode != self._active_drift_mode
+        ):
             self._active_mode = fault.mode
+            self._active_drift_mode = fault.drift_mode
             self._fault_step = 0
             self._frozen_sample = None
 
@@ -256,7 +272,6 @@ class DeviceTelemetryGenerator:
         intensity = fault.intensity
 
         if fault.mode == FaultMode.OVERHEAT_RAMP:
-            # Progressive ramp with every emitted step
             step_progress = min(1.0, 0.25 + 0.15 * self._fault_step)
             base_mult = (1.16 if is_crit else 1.05) + (0.14 if is_crit else 0.06) * step_progress * intensity
             temp = max(temp, profile.temp_threshold * base_mult + self._rng.gauss(0.0, 0.5))
@@ -269,7 +284,11 @@ class DeviceTelemetryGenerator:
                     extra[k] = _clamp(target, spec.min_value, spec.max_value)
                 elif k == "coolant_flow":
                     floor = spec.min_threshold or spec.nominal * 0.6
-                    extra[k] = _clamp(floor * max(0.35, 0.85 - 0.12 * self._fault_step), spec.min_value, spec.max_value)
+                    extra[k] = _clamp(
+                        floor * max(0.35, 0.85 - 0.12 * self._fault_step),
+                        spec.min_value,
+                        spec.max_value,
+                    )
 
         elif fault.mode == FaultMode.OVERHEAT_SPIKE:
             mult = (1.24 if is_crit else 1.08) * (0.88 + 0.12 * intensity)
@@ -302,16 +321,21 @@ class DeviceTelemetryGenerator:
                     extra[k] = _clamp(target, spec.min_value, spec.max_value)
 
         elif fault.mode == FaultMode.PRESSURE_DROP:
-            drop_ratio = (0.42 if is_crit else 0.72) / max(0.75, min(1.8, intensity))
+            # Guarantee monotonic drop strictly below min_threshold across full intensity [0.5..3.0]
+            drop_depth = (0.36 if is_crit else 0.14) * min(2.0, max(0.5, intensity))
+            factor = max(0.15, 1.0 - drop_depth)
             matched_pressure = False
             for k, spec in extra_specs.items():
                 if k in PRESSURE_RELATED_KEYS:
                     matched_pressure = True
                     ref = spec.min_threshold if spec.min_threshold is not None else spec.nominal * 0.7
-                    target = ref * (0.58 if is_crit else 0.86) * (1.0 / max(0.8, intensity * 0.9))
-                    extra[k] = _clamp(target + self._rng.gauss(0.0, spec.std * 0.5), spec.min_value, spec.max_value)
+                    jitter = abs(self._rng.gauss(0.0, spec.std * 0.4))
+                    target = ref * factor - jitter
+                    if spec.min_threshold is not None and spec.min_threshold > 0:
+                        target = min(target, spec.min_threshold * 0.96)
+                    extra[k] = _clamp(target, spec.min_value, spec.max_value)
             if not matched_pressure:
-                extra["oil_pressure"] = round(max(0.1, 4.2 * drop_ratio), 2)
+                extra["oil_pressure"] = round(max(0.1, 4.2 * max(0.12, factor - 0.15)), 2)
             vib = max(vib, profile.vibration_threshold * (1.06 if is_crit else 0.92))
             curr = curr * (0.88 if is_crit else 0.94)
 
@@ -372,10 +396,10 @@ class DeviceTelemetryGenerator:
                 core_values[key] = ov.value if ov.mode == "fixed" else core_values[key] + ov.value
             else:
                 if ov.mode == "fixed":
-                    extra[key] = ov.value
+                    extra[key] = _safe_finite(ov.value)
                 else:
                     base_val = extra.get(key, extra_specs[key].nominal if key in extra_specs else 0.0)
-                    extra[key] = base_val + ov.value
+                    extra[key] = _safe_finite(base_val + ov.value, fallback=base_val)
 
         # Clamp strictly to ind-ops-mas TelemetryPayload bounds
         temp_final = round(_clamp(core_values["temperature"], *CORE_METRIC_BOUNDS["temperature"]), 2)
@@ -387,7 +411,9 @@ class DeviceTelemetryGenerator:
         for k, v in extra.items():
             spec = extra_specs.get(k)
             prec = spec.precision if spec is not None else 2
-            extra_final[k] = round(float(v), prec)
+            fallback = spec.nominal if spec is not None else 0.0
+            safe_val = _safe_finite(float(v), fallback=fallback)
+            extra_final[k] = round(safe_val, prec)
 
         if fault.mode != FaultMode.SENSOR_DRIFT or fault.drift_mode != "freeze":
             self._last_sample = (temp_final, vib_final, curr_final, rpm_final, dict(extra_final))

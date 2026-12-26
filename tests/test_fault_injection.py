@@ -259,5 +259,54 @@ def test_fault_mode_coverage_exact_ten() -> None:
     assert {m.value for m in FaultMode} == expected
 
 
+@pytest.mark.parametrize("intensity", [0.5, 0.7, 0.9, 1.0, 2.0])
+def test_pressure_drop_warning_strictly_below_min_threshold_at_low_intensity(intensity: float) -> None:
+    press = _press_device()
+    press.fault = FaultConfig(
+        mode=FaultMode.PRESSURE_DROP,
+        severity="warning",
+        intensity=intensity,
+    )
+    gen = DeviceTelemetryGenerator(seed=101)
+    for _ in range(5):
+        frame = gen.generate(press)
+        assert frame.extra["hydraulic_pressure"] < 12.0
+        assert frame.extra["oil_pressure"] < 4.2
+        assert frame.is_anomaly
+
+
+def test_sensor_drift_mode_switch_resets_step_and_frozen_baseline() -> None:
+    cfg = _cnc_device()
+    gen = DeviceTelemetryGenerator(seed=31)
+    # Run several steps in drift mode so temperature climbs strongly
+    cfg.fault = FaultConfig(mode=FaultMode.SENSOR_DRIFT, drift_mode="drift", severity="critical")
+    drifted = [gen.generate(cfg) for _ in range(6)]
+    assert drifted[-1].temperature > drifted[0].temperature + 10.0
+
+    # Switch to freeze -> baseline freezes at last sample without continuing to drift
+    cfg.fault = FaultConfig(mode=FaultMode.SENSOR_DRIFT, drift_mode="freeze", severity="critical")
+    f1 = gen.generate(cfg)
+    f2 = gen.generate(cfg)
+    assert f1.temperature == f2.temperature == drifted[-1].temperature
+
+    # Switch back to drift -> step counter resets to 1 (does not continue from step 7)
+    cfg.fault = FaultConfig(mode=FaultMode.SENSOR_DRIFT, drift_mode="drift", severity="critical")
+    restarted = gen.generate(cfg)
+    assert restarted.temperature < drifted[-1].temperature
+
+
+def test_extra_metric_huge_offset_remains_finite() -> None:
+    import math
+
+    cfg = _cnc_device()
+    cfg.fault = FaultConfig(
+        mode=FaultMode.NORMAL,
+        metric_overrides={"spindle_load": MetricOverride(mode="offset", value=1e308)},
+    )
+    frame = DeviceTelemetryGenerator(seed=42).generate(cfg)
+    assert math.isfinite(frame.extra["spindle_load"])
+    assert frame.extra["spindle_load"] <= 1e9
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
