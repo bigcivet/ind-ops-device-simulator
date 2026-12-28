@@ -1,75 +1,123 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Industrial Device Simulator Studio · 工业模拟设备控制台</title>
+  <title>模拟设备集 · Industrial Device Simulator Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232d2a26'/%3E%3Cpath d='M7 17h4.2l2.6-5.5L17.4 21l2.4-4H25' fill='none' stroke='%23d97757' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="ambient-bg" aria-hidden="true">
-    <div class="orb orb-1"></div>
-    <div class="orb orb-2"></div>
-    <div class="orb orb-3"></div>
-  </div>
+  <!-- Minimal Sticky Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-block">
+        <h1 class="brand-title font-serif-display">模拟设备集 · Device Simulator</h1>
+      </div>
+
+      <div class="topbar-right">
+        <div class="topbar-status" aria-label="设备集实时态势">
+          <span class="status-item">
+            <i class="status-dot dot-ok" aria-hidden="true"></i>
+            <span>运行</span>
+            <strong id="topRunningCount" class="mono">0</strong>
+          </span>
+          <span class="status-sep" aria-hidden="true"></span>
+          <span class="status-item">
+            <i id="topFaultDot" class="status-dot dot-muted" aria-hidden="true"></i>
+            <span>故障</span>
+            <strong id="topFaultedCount" class="mono">0</strong>
+          </span>
+          <span class="status-sep" aria-hidden="true"></span>
+          <span class="status-item">
+            <span>共</span>
+            <strong id="topTotalCount" class="mono">0</strong>
+            <span>台</span>
+          </span>
+        </div>
+
+        <div class="topbar-batch" role="group" aria-label="批量控制">
+          <button id="startAllBtn" class="btn btn-secondary btn-sm" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5,3.5 12.5,8 5,12.5"></polygon></svg>
+            <span>全部启动</span>
+          </button>
+          <button id="stopAllBtn" class="btn btn-secondary btn-sm" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2"></rect></svg>
+            <span>全部停止</span>
+          </button>
+          <button id="resetAllFaultsBtn" class="btn btn-secondary btn-sm" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5A5 5 0 1 1 4 11"></path><polyline points="3.5,3 3.5,6.5 7,6.5"></polyline></svg>
+            <span>全部恢复正常</span>
+          </button>
+        </div>
+
+        <div class="topbar-primary-group">
+          <button id="addDeviceBtn" class="btn btn-primary btn-sm" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="3.5" x2="8" y2="12.5"></line><line x1="3.5" y1="8" x2="12.5" y2="8"></line></svg>
+            <span>新增模拟设备</span>
+          </button>
+
+          <button id="themeToggleBtn" class="btn btn-icon" type="button" title="切换深色模式" aria-label="切换深浅主题">
+            <span id="themeToggleIcon" class="ico-wrap" aria-hidden="true"></span>
+            <span id="themeToggleLabel" class="sr-only">深色模式</span>
+          </button>
+
+          <div class="more-menu-wrap">
+            <button id="moreMenuBtn" class="btn btn-icon" type="button" title="更多工具" aria-label="更多工具" aria-haspopup="menu" aria-expanded="false">
+              <svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"></circle><circle cx="8" cy="8" r="1.25"></circle><circle cx="12.5" cy="8" r="1.25"></circle></svg>
+            </button>
+            <div id="moreMenuPanel" class="popover-menu hidden" role="menu">
+              <button id="refreshBtn" class="popover-item" type="button" role="menuitem">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4"></path><polyline points="13,2.8 13,5.8 10,5.8"></polyline></svg>
+                <span>立即刷新状态</span>
+              </button>
+              <button id="exportBtn" class="popover-item" type="button" role="menuitem">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5"></path><polyline points="5,7.2 8,10.2 11,7.2"></polyline><path d="M3 12.5h10"></path></svg>
+                <span>导出脱敏模板</span>
+              </button>
+              <button id="importBtn" class="popover-item" type="button" role="menuitem">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.5V3"></path><polyline points="5,5.8 8,2.8 11,5.8"></polyline><path d="M3 12.5h10"></path></svg>
+                <span>导入模板 JSON</span>
+              </button>
+              <div class="popover-divider" role="separator"></div>
+              <button id="resetDefaultsBtn" class="popover-item popover-item-danger" type="button" role="menuitem">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5A5 5 0 1 1 4 11"></path><polyline points="3.5,3 3.5,6.5 7,6.5"></polyline></svg>
+                <span>恢复默认设备集</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
 
   <div class="app-shell">
-    <!-- Top Glass Navigation & Fleet KPIs -->
-    <header class="glass-panel topbar">
-      <div class="brand-block">
-        <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="12" rx="3"></rect>
-            <path d="M7 20h10"></path>
-            <path d="M12 16v4"></path>
-            <path d="M7 10h2l1.5-2.5L13 12.5 14.5 10H17"></path>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <div class="brand-title-row">
-            <h1>Industrial Device Simulator Studio</h1>
-            <span class="version-pill">ind-ops-mas 协议原生对齐</span>
-          </div>
-          <p class="brand-sub">Web 可控 HTTP / MQTT 双协议工业设备模拟集 · 人为故障注入与实时遥测观测</p>
-        </div>
-      </div>
-
-      <div class="topbar-actions">
-        <button id="themeToggleBtn" class="btn btn-ghost btn-sm" type="button" title="切换深浅主题">
-          <span id="themeToggleIcon">☀️</span>
-          <span id="themeToggleLabel">浅色模式</span>
-        </button>
-        <button id="refreshBtn" class="btn btn-ghost btn-sm" type="button">↻ 刷新</button>
-        <button id="addDeviceBtn" class="btn btn-primary btn-sm" type="button">＋ 新增模拟设备</button>
-      </div>
-    </header>
-
-    <!-- Fleet KPI Summary & Global Controls -->
-    <section class="glass-panel kpi-strip" aria-label="设备集概览">
-      <div class="kpi-grid">
-        <div class="kpi-card">
+    <!-- Fleet Overview KPI Card & Filter Bar -->
+    <section class="editorial-card overview-card" aria-label="设备集概览与筛选">
+      <div class="kpi-strip-grid">
+        <div class="kpi-cell">
           <span class="kpi-label">设备总数</span>
-          <strong class="kpi-value" id="kpiTotal">0</strong>
-          <span class="kpi-meta" id="kpiProtocols">HTTP 0 · MQTT 0</span>
+          <strong class="kpi-big font-serif-display tabular-nums" id="kpiTotal">0</strong>
+          <span class="kpi-meta mono" id="kpiProtocols">HTTP 0 · MQTT 0</span>
         </div>
-        <div class="kpi-card kpi-running">
+        <div class="kpi-cell">
           <span class="kpi-label">运行中</span>
-          <strong class="kpi-value" id="kpiRunning">0</strong>
-          <span class="kpi-meta">实时上报中</span>
+          <strong class="kpi-big font-serif-display tabular-nums kpi-ok" id="kpiRunning">0</strong>
+          <span class="kpi-meta">实时遥测上报</span>
         </div>
-        <div class="kpi-card kpi-fault">
+        <div class="kpi-cell">
           <span class="kpi-label">故障注入</span>
-          <strong class="kpi-value" id="kpiFaulted">0</strong>
+          <strong class="kpi-big font-serif-display tabular-nums kpi-fault" id="kpiFaulted">0</strong>
           <span class="kpi-meta" id="kpiOffline">离线 0 台</span>
         </div>
-        <div class="kpi-card kpi-sent">
+        <div class="kpi-cell">
           <span class="kpi-label">累计发送</span>
-          <strong class="kpi-value" id="kpiSent">0</strong>
+          <strong class="kpi-mono mono" id="kpiSent">0</strong>
           <span class="kpi-meta">HTTP / MQTT 帧</span>
         </div>
-        <div class="kpi-card kpi-dropped">
+        <div class="kpi-cell">
           <span class="kpi-label">丢包 / 失败</span>
-          <strong class="kpi-value" id="kpiDropFail">0 / 0</strong>
+          <strong class="kpi-mono mono" id="kpiDropFail">0 / 0</strong>
           <span class="kpi-meta">丢包数 / 传输失败</span>
         </div>
       </div>
@@ -81,22 +129,29 @@
             <button class="seg-btn" data-proto="http" type="button">HTTP</button>
             <button class="seg-btn" data-proto="mqtt" type="button">MQTT</button>
           </div>
-          <input
-            id="searchInput"
-            class="input-control search-input"
-            type="search"
-            placeholder="搜索设备名 / device_id / 产线..."
-            autocomplete="off"
-          />
+
+          <div class="search-wrap">
+            <svg class="search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.5"></circle><line x1="10.6" y1="10.6" x2="13.8" y2="13.8"></line></svg>
+            <input
+              id="searchInput"
+              class="input-control search-input"
+              type="search"
+              placeholder="搜索设备名 / device_id / 产线..."
+              autocomplete="off"
+            />
+          </div>
         </div>
 
-        <div class="batch-group">
-          <button id="startAllBtn" class="btn btn-success btn-sm" type="button">▶ 全部启动</button>
-          <button id="stopAllBtn" class="btn btn-ghost btn-sm" type="button">■ 全部停止</button>
-          <button id="resetAllFaultsBtn" class="btn btn-warn btn-sm" type="button">↺ 全部恢复正常</button>
-          <button id="exportBtn" class="btn btn-ghost btn-sm" type="button">↓ 导出脱敏模板</button>
-          <button id="importBtn" class="btn btn-ghost btn-sm" type="button">↑ 导入模板</button>
-          <button id="resetDefaultsBtn" class="btn btn-ghost btn-sm" type="button">⟲ 恢复默认集</button>
+        <div class="toolbar-right">
+          <div id="activeFaultAnchor" class="dark-anchor-pill hidden" aria-live="polite">
+            <i class="status-dot dot-fault" aria-hidden="true"></i>
+            <span id="activeFaultAnchorText" class="mono">故障注入 0 台</span>
+            <button id="anchorResetFaultsBtn" class="btn-dark-inline" type="button">恢复正常</button>
+          </div>
+          <span class="sync-note">
+            <i class="status-dot dot-ok" aria-hidden="true"></i>
+            <span>每 1.5s 自动同步 · ind-ops-mas 协议对齐</span>
+          </span>
         </div>
       </div>
     </section>
@@ -104,18 +159,24 @@
     <!-- Device Fleet Cards Grid -->
     <main>
       <div id="deviceGrid" class="device-grid" aria-live="polite"></div>
-      <div id="emptyState" class="glass-panel empty-state hidden">
+      <div id="emptyState" class="editorial-card empty-state hidden">
         <p>当前筛选条件下没有模拟设备。</p>
-        <button id="emptyAddBtn" class="btn btn-primary btn-sm" type="button">＋ 新增模拟设备</button>
+        <button id="emptyAddBtn" class="btn btn-primary btn-sm" type="button">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="3.5" x2="8" y2="12.5"></line><line x1="3.5" y1="8" x2="12.5" y2="8"></line></svg>
+          <span>新增模拟设备</span>
+        </button>
       </div>
     </main>
 
     <!-- Bottom Real-time Log Stream & Payload Inspector -->
-    <section class="glass-panel log-workspace" aria-label="实时上报日志与载荷预览">
+    <section class="editorial-card log-workspace" aria-label="实时上报日志与载荷预览">
       <div class="log-header">
         <div class="log-title-wrap">
-          <h2>实时遥测日志 &amp; 载荷检视器</h2>
-          <span class="live-dot-pill"><i class="dot"></i> 每 1.5s 自动同步</span>
+          <h2>实时遥测日志与载荷预览</h2>
+          <span class="live-status-tag">
+            <i class="status-dot dot-ok" aria-hidden="true"></i>
+            <span>每 1.5s 同步</span>
+          </span>
         </div>
         <div class="log-controls">
           <select id="logDeviceFilter" class="input-control input-sm" aria-label="按设备筛选日志">
@@ -129,18 +190,29 @@
             <option value="offline">离线暂停</option>
             <option value="error">发送失败</option>
           </select>
-          <button id="clearLogsBtn" class="btn btn-ghost btn-sm" type="button">清空日志</button>
+          <button id="clearLogsBtn" class="btn btn-secondary btn-sm" type="button">清空日志</button>
         </div>
       </div>
 
       <div class="log-split">
-        <div class="log-list-pane">
-          <div id="logList" class="log-list"></div>
+        <div class="log-table-pane">
+          <table class="log-table">
+            <thead>
+              <tr>
+                <th class="col-time">时间</th>
+                <th class="col-dev">设备 ID</th>
+                <th class="col-lvl">状态</th>
+                <th class="col-sum">上报摘要</th>
+              </tr>
+            </thead>
+            <tbody id="logList"></tbody>
+          </table>
         </div>
+
         <div class="payload-pane">
           <div class="payload-pane-header">
             <span id="payloadTitle">最近一帧 Payload 预览（凭据已脱敏）</span>
-            <button id="copyPayloadBtn" class="btn btn-ghost btn-xs" type="button">复制 JSON</button>
+            <button id="copyPayloadBtn" class="btn btn-secondary btn-xs" type="button">复制 JSON</button>
           </div>
           <pre id="payloadViewer" class="payload-code">{ "hint": "点击任意设备卡片的「载荷」或点击左侧日志条目查看完整 JSON 遥测帧" }</pre>
         </div>
@@ -150,24 +222,29 @@
 
   <!-- Create / Edit Device Modal (with Quick Pair) -->
   <div id="deviceModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="deviceModalTitle">
-    <div class="glass-panel modal-card modal-lg">
+    <div class="modal-card modal-lg">
       <div class="modal-header">
         <div>
-          <h3 id="deviceModalTitle">新增模拟设备</h3>
+          <h3 id="deviceModalTitle" class="font-serif-display">新增模拟设备</h3>
           <p class="modal-sub">支持直接粘贴 ind-ops-mas 设备接入凭证一键配对，自动对齐协议字段</p>
         </div>
-        <button class="icon-close" data-close-modal="deviceModal" type="button" aria-label="关闭">✕</button>
+        <button class="icon-close" data-close-modal="deviceModal" type="button" aria-label="关闭">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"></line><line x1="12" y1="4" x2="4" y2="12"></line></svg>
+        </button>
       </div>
 
       <div class="modal-body">
         <!-- Quick Pair Box -->
         <div class="quick-pair-box">
           <div class="quick-pair-top">
-            <div>
-              <strong>⚡ 快捷配对（Quick Pair）</strong>
+            <div class="quick-pair-heading">
+              <strong class="quick-pair-title">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.8 9.2 9.2 6.8"></path><path d="M9.5 11.2 7.8 12.9a2.8 2.8 0 0 1-4-4l1.7-1.7"></path><path d="M6.5 4.8 8.2 3.1a2.8 2.8 0 0 1 4 4l-1.7 1.7"></path></svg>
+                <span>快捷配对（Quick Pair）</span>
+              </strong>
               <span class="hint-text">直接粘贴从 ind-ops-mas 复制的连接 JSON / curl / Python 示例 / mosquitto_pub / URL + X-Device-Token</span>
             </div>
-            <button id="parseQuickPairBtn" class="btn btn-primary btn-xs" type="button">一键解析填充</button>
+            <button id="parseQuickPairBtn" class="btn btn-accent-outline btn-xs" type="button">一键解析填充</button>
           </div>
           <textarea
             id="quickPairInput"
@@ -384,7 +461,7 @@
       </div>
 
       <div class="modal-footer">
-        <button class="btn btn-ghost" data-close-modal="deviceModal" type="button">取消</button>
+        <button class="btn btn-secondary" data-close-modal="deviceModal" type="button">取消</button>
         <button id="saveDeviceBtn" class="btn btn-primary" type="button">保存设备配置</button>
       </div>
     </div>
@@ -392,13 +469,15 @@
 
   <!-- Fault Injection & Manual Metric Override Modal -->
   <div id="faultModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="faultModalTitle">
-    <div class="glass-panel modal-card modal-lg">
+    <div class="modal-card modal-lg">
       <div class="modal-header">
         <div>
-          <h3 id="faultModalTitle">人为故障注入控制台</h3>
+          <h3 id="faultModalTitle" class="font-serif-display">人为故障注入控制台</h3>
           <p id="faultModalSub" class="modal-sub">随时切换故障模式与手动指标覆盖，无需重启设备即时生效</p>
         </div>
-        <button class="icon-close" data-close-modal="faultModal" type="button" aria-label="关闭">✕</button>
+        <button class="icon-close" data-close-modal="faultModal" type="button" aria-label="关闭">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"></line><line x1="12" y1="4" x2="4" y2="12"></line></svg>
+        </button>
       </div>
 
       <div class="modal-body">
@@ -418,7 +497,7 @@
             </div>
 
             <label class="field">
-              <span>强度倍率：<strong id="intensityVal">1.0x</strong></span>
+              <span>强度倍率：<strong id="intensityVal" class="mono">1.0x</strong></span>
               <input id="faultIntensity" type="range" min="0.5" max="3.0" step="0.1" value="1.0" />
             </label>
 
@@ -435,7 +514,7 @@
 
           <div id="packetLossRow" class="conditional-row hidden">
             <label class="field">
-              <span>间歇丢包率：<strong id="packetLossVal">45%</strong></span>
+              <span>间歇丢包率：<strong id="packetLossVal" class="mono">45%</strong></span>
               <input id="faultPacketLoss" type="range" min="0.05" max="0.95" step="0.05" value="0.45" />
             </label>
           </div>
@@ -461,17 +540,17 @@
               <option value="offset">增量偏置 (offset)</option>
             </select>
             <input id="overrideValueInput" class="input-control mono input-sm" type="number" step="any" placeholder="目标数值" />
-            <button id="addOverrideBtn" class="btn btn-primary btn-sm" type="button">＋ 添加覆盖</button>
+            <button id="addOverrideBtn" class="btn btn-secondary btn-sm" type="button">添加覆盖</button>
           </div>
           <div id="overrideList" class="override-chips"></div>
         </div>
       </div>
 
       <div class="modal-footer modal-footer-between">
-        <button id="resetFaultModalBtn" class="btn btn-success" type="button">↺ 一键恢复正常</button>
+        <button id="resetFaultModalBtn" class="btn btn-ok-outline" type="button">一键恢复正常</button>
         <div class="modal-footer-right">
-          <button id="applyAndSendBtn" class="btn btn-ghost" type="button">应用并立即发送 1 帧</button>
-          <button id="applyFaultBtn" class="btn btn-warn" type="button">立即应用故障注入</button>
+          <button id="applyAndSendBtn" class="btn btn-secondary" type="button">应用并立即发送 1 帧</button>
+          <button id="applyFaultBtn" class="btn btn-primary" type="button">立即应用故障注入</button>
         </div>
       </div>
     </div>
@@ -479,13 +558,15 @@
 
   <!-- Import Fleet JSON Modal -->
   <div id="importModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
-    <div class="glass-panel modal-card">
+    <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3 id="importModalTitle">导入脱敏设备模板 JSON</h3>
+          <h3 id="importModalTitle" class="font-serif-display">导入脱敏设备模板 JSON</h3>
           <p class="modal-sub">支持导入之前导出的模板文件，凭据字段需在导入后重新配对</p>
         </div>
-        <button class="icon-close" data-close-modal="importModal" type="button" aria-label="关闭">✕</button>
+        <button class="icon-close" data-close-modal="importModal" type="button" aria-label="关闭">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"></line><line x1="12" y1="4" x2="4" y2="12"></line></svg>
+        </button>
       </div>
       <div class="modal-body form-stack">
         <div class="form-grid-2">
@@ -507,7 +588,7 @@
         </label>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-ghost" data-close-modal="importModal" type="button">取消</button>
+        <button class="btn btn-secondary" data-close-modal="importModal" type="button">取消</button>
         <button id="confirmImportBtn" class="btn btn-primary" type="button">确认导入</button>
       </div>
     </div>
