@@ -1,7 +1,7 @@
 # Industrial Device Simulator Studio (`ind-ops-device-simulator`)
 
 面向 [`ind-ops-mas`](https://github.com/bigcivet/ind-ops-mas) 工业运维多智能体平台的独立 **HTTP / MQTT 双协议模拟设备集与 Web 控制台**。  
-开箱即用、零前端构建依赖，支持随时在 Web 控制台启停设备、切换协议、快捷配对、注入 10 种人为工业故障与手动覆盖任意指标。
+开箱即用、零前端构建依赖，采用与 `ind-ops-mas` 视觉同源的 **Claude 暖米色编辑风 / 暖炭深色双主题**（默认暖米色纸质底色、衬线标题、陶土橙主强调、等宽遥测数字防抖与纯线框单色图标），支持随时在 Web 控制台启停设备、切换协议、快捷配对、注入 10 种人为工业故障与手动覆盖任意指标。
 
 ---
 

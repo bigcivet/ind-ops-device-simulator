@@ -42,6 +42,20 @@
     { key: "rpm", label: "转速", unit: "RPM", digits: 0, thrKey: "rpm_max_threshold" },
   ];
 
+  // Restraint monochrome inline SVG icons (zero emoji anywhere)
+  const ICONS = {
+    moon: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z"></path></svg>',
+    sun: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3"></circle><line x1="8" y1="1.8" x2="8" y2="3.2"></line><line x1="8" y1="12.8" x2="8" y2="14.2"></line><line x1="1.8" y1="8" x2="3.2" y2="8"></line><line x1="12.8" y1="8" x2="14.2" y2="8"></line><line x1="3.6" y1="3.6" x2="4.6" y2="4.6"></line><line x1="11.4" y1="11.4" x2="12.4" y2="12.4"></line><line x1="12.4" y1="3.6" x2="11.4" y2="4.6"></line><line x1="4.6" y1="11.4" x2="3.6" y2="12.4"></line></svg>',
+    play: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="5,3.5 12.5,8 5,12.5"></polygon></svg>',
+    stop: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="8" height="8" rx="1.2"></rect></svg>',
+    send: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="13.5" y1="2.5" x2="7" y2="9"></line><polygon points="13.5,2.5 9.4,13.5 7,9 2.5,6.6"></polygon></svg>',
+    alert: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4 14 13H2L8 2.4Z"></path><line x1="8" y1="6.4" x2="8" y2="9.3"></line><circle cx="8" cy="11.2" r="0.5" fill="currentColor"></circle></svg>',
+    edit: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.5 13.5l1.1-3.3 7.7-7.5Z"></path></svg>',
+    code: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="5.5,4.5 2.5,8 5.5,11.5"></polyline><polyline points="10.5,4.5 13.5,8 10.5,11.5"></polyline></svg>',
+    copy: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"></path></svg>',
+    close: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"></line><line x1="12" y1="4" x2="4" y2="12"></line></svg>',
+  };
+
   const $ = (id) => document.getElementById(id);
 
   function escapeHtml(value) {
@@ -88,22 +102,38 @@
     return data;
   }
 
-  // ---- Theme Toggle ----
+  // ---- Theme Toggle (Default: Light Warm Parchment) ----
   function applyTheme(theme) {
-    const resolved = theme === "light" ? "light" : "dark";
+    const resolved = theme === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", resolved);
     localStorage.setItem("sim-studio-theme", resolved);
-    $("themeToggleIcon").textContent = resolved === "dark" ? "☀️" : "🌙";
-    $("themeToggleLabel").textContent = resolved === "dark" ? "浅色模式" : "深色模式";
+    const nextLabel = resolved === "dark" ? "切换浅色暖米色模式" : "切换暖炭深色模式";
+    $("themeToggleIcon").innerHTML = resolved === "dark" ? ICONS.sun : ICONS.moon;
+    $("themeToggleLabel").textContent = nextLabel;
+    $("themeToggleBtn").title = nextLabel;
+    $("themeToggleBtn").setAttribute("aria-label", nextLabel);
   }
 
   function initTheme() {
     const saved = localStorage.getItem("sim-studio-theme");
-    applyTheme(saved || "dark");
+    applyTheme(saved || "light");
     $("themeToggleBtn").addEventListener("click", () => {
       const cur = document.documentElement.getAttribute("data-theme");
       applyTheme(cur === "dark" ? "light" : "dark");
     });
+  }
+
+  // ---- More Menu Dropdown ----
+  function closeMoreMenu() {
+    $("moreMenuPanel").classList.add("hidden");
+    $("moreMenuBtn").setAttribute("aria-expanded", "false");
+  }
+
+  function toggleMoreMenu() {
+    const panel = $("moreMenuPanel");
+    const willOpen = panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !willOpen);
+    $("moreMenuBtn").setAttribute("aria-expanded", String(willOpen));
   }
 
   // ---- Formatting Helpers ----
@@ -141,17 +171,42 @@
     );
   }
 
-  // ---- Render KPIs ----
+  // ---- Render KPIs & Topbar Status ----
   function renderSummary() {
     const s = state.summary;
     if (!s) return;
+
+    $("topRunningCount").textContent = String(s.running_devices);
+    $("topFaultedCount").textContent = String(s.faulted_devices);
+    $("topTotalCount").textContent = String(s.total_devices);
+    const topFaultDot = $("topFaultDot");
+    topFaultDot.className = `status-dot ${s.faulted_devices > 0 ? "dot-fault" : "dot-muted"}`;
+
     $("kpiTotal").textContent = String(s.total_devices);
     $("kpiProtocols").textContent = `HTTP ${s.http_devices} · MQTT ${s.mqtt_devices}`;
-    $("kpiRunning").textContent = String(s.running_devices);
-    $("kpiFaulted").textContent = String(s.faulted_devices);
+
+    const kpiRunning = $("kpiRunning");
+    kpiRunning.textContent = String(s.running_devices);
+    kpiRunning.classList.toggle("is-zero", s.running_devices === 0);
+
+    const kpiFaulted = $("kpiFaulted");
+    kpiFaulted.textContent = String(s.faulted_devices);
+    kpiFaulted.classList.toggle("is-zero", s.faulted_devices === 0);
+
     $("kpiOffline").textContent = `离线 ${s.offline_devices} 台`;
     $("kpiSent").textContent = String(s.total_sent);
-    $("kpiDropFail").textContent = `${s.total_dropped} / ${s.total_failed}`;
+
+    const kpiDropFail = $("kpiDropFail");
+    kpiDropFail.textContent = `${s.total_dropped} / ${s.total_failed}`;
+    kpiDropFail.classList.toggle("is-fault", s.total_failed > 0);
+
+    const anchor = $("activeFaultAnchor");
+    if (s.faulted_devices > 0) {
+      $("activeFaultAnchorText").textContent = `故障注入中 ${s.faulted_devices} 台`;
+      anchor.classList.remove("hidden");
+    } else {
+      anchor.classList.add("hidden");
+    }
   }
 
   // ---- Render Device Cards ----
@@ -197,6 +252,7 @@
       }
     }
 
+    const idleClass = !device.runtime.running && !breachClass ? "is-idle" : "";
     const thrLabel =
       spec.key === "rpm"
         ? device.profile.rpm_min_threshold
@@ -205,7 +261,7 @@
         : `阈值 ${thr}`;
 
     return `
-      <div class="metric-box ${breachClass}">
+      <div class="metric-box ${breachClass} ${idleClass}">
         <div class="metric-top">
           <span>${escapeHtml(spec.label)}${override ? " · 覆盖" : ""}</span>
           <span class="metric-thr">${escapeHtml(thrLabel)}</span>
@@ -266,19 +322,36 @@
     const hasFault = d.fault.mode !== "normal";
     const overrideCount = Object.keys(d.fault.metric_overrides || {}).length;
     const isFaultedCard = hasFault || overrideCount > 0;
-    const isOffline = d.fault.mode === "offline";
+    const isCriticalFault =
+      isFaultedCard &&
+      (d.fault.severity === "critical" ||
+        d.fault.mode === "compound_critical" ||
+        d.fault.mode === "offline" ||
+        d.fault.mode === "overheat_spike");
     const fm = faultMeta(d.fault.mode);
+
+    let cardToneClass = "";
+    if (isCriticalFault || d.runtime.state === "error" || d.runtime.state === "offline") {
+      cardToneClass = "is-fault-crit";
+    } else if (isFaultedCard) {
+      cardToneClass = "is-fault-warn";
+    }
+
+    const statePillClass =
+      d.runtime.state === "faulted" && isCriticalFault
+        ? "state-faulted-crit"
+        : `state-${d.runtime.state}`;
 
     const faultBanner = isFaultedCard
       ? `
-        <div class="fault-banner ${d.fault.severity === "critical" || d.fault.mode === "compound_critical" ? "is-critical" : ""}">
+        <div class="fault-banner ${isCriticalFault ? "is-critical" : ""}">
           <div class="fault-banner-info">
-            <strong>⚠ ${escapeHtml(hasFault ? fm.label : "手动指标覆盖")}</strong>
-            ${hasFault ? `<span class="id-tag">${escapeHtml(d.fault.severity.toUpperCase())} · ${d.fault.intensity.toFixed(1)}x</span>` : ""}
-            ${overrideCount ? `<span class="id-tag">覆盖 ${overrideCount} 项</span>` : ""}
-            ${d.fault.recover_at ? `<span class="id-tag">${escapeHtml(formatRemainingSeconds(d.fault.recover_at))}</span>` : ""}
+            <span class="fault-banner-label">${ICONS.alert}<span>${escapeHtml(hasFault ? fm.label : "手动指标覆盖")}</span></span>
+            ${hasFault ? `<span class="meta-tag mono">${escapeHtml(d.fault.severity.toUpperCase())} · ${d.fault.intensity.toFixed(1)}x</span>` : ""}
+            ${overrideCount ? `<span class="meta-tag mono">覆盖 ${overrideCount} 项</span>` : ""}
+            ${d.fault.recover_at ? `<span class="meta-tag mono">${escapeHtml(formatRemainingSeconds(d.fault.recover_at))}</span>` : ""}
           </div>
-          <button class="btn btn-success btn-xs" data-action="reset-fault" data-id="${escapeHtml(d.id)}" type="button">恢复正常</button>
+          <button class="btn btn-ok-outline btn-xs" data-action="reset-fault" data-id="${escapeHtml(d.id)}" type="button">恢复正常</button>
         </div>
       `
       : "";
@@ -291,33 +364,39 @@
     const credBadge =
       d.protocol === "http"
         ? d.http.has_http_token
-          ? `<span class="cred-pill">Token ${escapeHtml(d.http.http_token_masked)}</span>`
+          ? `<span class="cred-pill is-ok">Token ${escapeHtml(d.http.http_token_masked)}</span>`
           : `<span class="cred-pill missing">未配 Token</span>`
         : d.mqtt.has_mqtt_password
-          ? `<span class="cred-pill">已配凭据</span>`
-          : `<span class="cred-pill">${d.runtime.mqtt_connected ? "Broker 已连" : "无密码"}</span>`;
+          ? `<span class="cred-pill is-ok">已配凭据</span>`
+          : `<span class="cred-pill ${d.runtime.mqtt_connected ? "is-ok" : ""}">${d.runtime.mqtt_connected ? "Broker 已连" : "无密码"}</span>`;
 
     const latencyStr = d.runtime.last_latency_ms != null ? `${d.runtime.last_latency_ms.toFixed(1)}ms` : "—";
     const healthStr =
       d.runtime.latest_health_score != null ? `健康度 ${d.runtime.latest_health_score.toFixed(0)}` : "未采样";
     const respLine = d.runtime.last_error || d.runtime.last_response_summary || "待命：配对后点击启动或单帧发送";
 
+    const faultBtnClass = isCriticalFault
+      ? "btn btn-fault-outline btn-xs"
+      : isFaultedCard
+        ? "btn btn-warn-outline btn-xs"
+        : "btn btn-secondary btn-xs";
+
     return `
-      <article class="device-card ${isFaultedCard ? "is-faulted" : ""} ${isOffline ? "is-offline" : ""}" data-sim-id="${escapeHtml(d.id)}">
+      <article class="device-card ${cardToneClass}" data-sim-id="${escapeHtml(d.id)}">
         <div class="device-card-head">
           <div class="device-title-wrap">
             <h3 class="device-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</h3>
             <div class="device-ids">
-              <span class="id-tag">${escapeHtml(d.device_id)}</span>
-              <span class="id-tag">${escapeHtml(d.line_id)}</span>
-              <span>${escapeHtml(d.device_type)}</span>
-              <span>· ${d.interval_seconds}s</span>
+              <span class="meta-tag mono">${escapeHtml(d.device_id)}</span>
+              <span class="meta-tag mono">${escapeHtml(d.line_id)}</span>
+              <span class="meta-tag">${escapeHtml(d.device_type)}</span>
+              <span class="mono">${d.interval_seconds}s</span>
             </div>
           </div>
           <div class="badge-row">
-            <span class="proto-badge proto-${escapeHtml(d.protocol)}">${escapeHtml(d.protocol.toUpperCase())}</span>
-            <span class="state-pill state-${escapeHtml(d.runtime.state)}">
-              <i class="dot"></i>${escapeHtml(stateLabel(d.runtime.state))}
+            <span class="proto-badge">${escapeHtml(d.protocol.toUpperCase())}</span>
+            <span class="state-pill ${escapeHtml(statePillClass)}">
+              <i class="dot" aria-hidden="true"></i>${escapeHtml(stateLabel(d.runtime.state))}
             </span>
           </div>
         </div>
@@ -345,17 +424,22 @@
         </div>
 
         <div class="card-actions">
-          ${
-            d.runtime.running
-              ? `<button class="btn btn-danger btn-xs" data-action="stop" data-id="${escapeHtml(d.id)}" type="button">■ 停止</button>`
-              : `<button class="btn btn-success btn-xs" data-action="start" data-id="${escapeHtml(d.id)}" type="button">▶ 启动</button>`
-          }
-          <button class="btn btn-ghost btn-xs" data-action="send-once" data-id="${escapeHtml(d.id)}" type="button">⚡ 单帧</button>
-          <button class="btn btn-warn btn-xs" data-action="fault" data-id="${escapeHtml(d.id)}" type="button">⚠ 故障注入</button>
-          <button class="btn btn-ghost btn-xs" data-action="edit" data-id="${escapeHtml(d.id)}" type="button">✎ 配对/编辑</button>
-          <button class="btn btn-ghost btn-xs" data-action="payload" data-id="${escapeHtml(d.id)}" type="button">{ } 载荷</button>
-          <button class="btn btn-ghost btn-xs" data-action="clone" data-id="${escapeHtml(d.id)}" type="button">⧉ 克隆</button>
-          <button class="btn btn-ghost btn-xs" data-action="delete" data-id="${escapeHtml(d.id)}" type="button">✕</button>
+          <div class="card-actions-main">
+            ${
+              d.runtime.running
+                ? `<button class="btn btn-fault-outline btn-xs" data-action="stop" data-id="${escapeHtml(d.id)}" type="button">${ICONS.stop}<span>停止</span></button>`
+                : `<button class="btn btn-ok-outline btn-xs" data-action="start" data-id="${escapeHtml(d.id)}" type="button">${ICONS.play}<span>启动</span></button>`
+            }
+            <button class="btn btn-secondary btn-xs" data-action="send-once" data-id="${escapeHtml(d.id)}" type="button">${ICONS.send}<span>单帧</span></button>
+            <button class="${faultBtnClass}" data-action="fault" data-id="${escapeHtml(d.id)}" type="button">${ICONS.alert}<span>故障注入</span></button>
+          </div>
+
+          <div class="card-actions-util">
+            <button class="btn btn-secondary btn-xs" data-action="edit" data-id="${escapeHtml(d.id)}" type="button" title="配对与编辑">${ICONS.edit}<span>编辑</span></button>
+            <button class="btn btn-secondary btn-xs" data-action="payload" data-id="${escapeHtml(d.id)}" type="button" title="查看最近一帧 Payload">${ICONS.code}<span>载荷</span></button>
+            <button class="btn btn-secondary btn-xs" data-action="clone" data-id="${escapeHtml(d.id)}" type="button" title="克隆设备">${ICONS.copy}<span>克隆</span></button>
+            <button class="btn btn-secondary btn-xs btn-card-del" data-action="delete" data-id="${escapeHtml(d.id)}" type="button" title="删除设备" aria-label="删除设备">${ICONS.close}</button>
+          </div>
         </div>
       </article>
     `;
@@ -387,23 +471,23 @@
     }
   }
 
-  // ---- Render Logs & Payload Inspector ----
+  // ---- Render Logs Table & Payload Inspector ----
   function renderLogs() {
     const list = $("logList");
     if (!state.logs.length) {
-      list.innerHTML = `<div style="padding:18px;color:var(--text-muted);text-align:center;">暂无上报日志，点击设备卡片的「启动」或「单帧」立即观测遥测流。</div>`;
+      list.innerHTML = `<tr><td colspan="4" class="log-empty-cell">暂无上报日志，点击设备卡片的「启动」或「单帧」立即观测遥测流。</td></tr>`;
       return;
     }
     list.innerHTML = state.logs
       .map((entry) => {
         const active = state.activeLogSeq === entry.seq ? "active" : "";
         return `
-          <div class="log-row ${active}" data-log-seq="${entry.seq}">
-            <span class="log-time">${escapeHtml(formatTimeShort(entry.ts))}</span>
-            <span class="log-dev" title="${escapeHtml(entry.device_id)}">${escapeHtml(entry.device_id)}</span>
-            <span class="log-badge lvl-${escapeHtml(entry.level)}">${escapeHtml(entry.level)}</span>
-            <span class="log-summary" title="${escapeHtml(entry.summary)}">${escapeHtml(entry.summary)}</span>
-          </div>
+          <tr class="log-row ${active}" data-log-seq="${entry.seq}">
+            <td class="log-time">${escapeHtml(formatTimeShort(entry.ts))}</td>
+            <td class="log-dev" title="${escapeHtml(entry.device_id)}">${escapeHtml(entry.device_id)}</td>
+            <td><span class="log-badge lvl-${escapeHtml(entry.level)}">${escapeHtml(entry.level)}</span></td>
+            <td class="log-summary" title="${escapeHtml(entry.summary)}">${escapeHtml(entry.summary)}</td>
+          </tr>
         `;
       })
       .join("");
@@ -415,7 +499,7 @@
     $("payloadTitle").textContent = title;
     $("payloadViewer").textContent = payload
       ? JSON.stringify(payload, null, 2)
-      : '// 该事件无 JSON 遥测载荷（例如设备处于离线断连或启停状态事件）';
+      : "// 该事件无 JSON 遥测载荷（例如设备处于离线断连或启停状态事件）";
   }
 
   // ---- Data Sync ----
@@ -443,6 +527,7 @@
 
   // ---- Modals Management ----
   function openModal(id) {
+    closeMoreMenu();
     $(id).classList.remove("hidden");
   }
 
@@ -620,11 +705,12 @@
       const fb = $("quickPairFeedback");
       fb.classList.remove("hidden");
       if (res.fields_found.length) {
-        fb.textContent = `✓ 已识别格式 [${res.detected_format}]，自动填充字段：${res.fields_found.join(", ")}` +
+        fb.textContent =
+          `已识别格式 [${res.detected_format}]，自动填充字段：${res.fields_found.join(", ")}` +
           (res.warnings.length ? `（提示：${res.warnings.join("；")}）` : "");
         showToast(`快捷配对成功，已填充 ${res.fields_found.length} 项字段`, "success");
       } else {
-        fb.textContent = `⚠ ${res.warnings.join("；") || "未提取到有效字段"}`;
+        fb.textContent = res.warnings.join("；") || "未提取到有效字段";
       }
     } catch (err) {
       showToast(`解析失败：${err.message}`, "error");
@@ -767,7 +853,7 @@
         ([k, ov]) => `
         <span class="override-chip">
           <span>${escapeHtml(k)} = ${ov.mode === "offset" ? (ov.value >= 0 ? "+" : "") : ""}${escapeHtml(ov.value)} (${escapeHtml(ov.mode)})</span>
-          <button type="button" data-remove-override="${escapeHtml(k)}" title="移除">×</button>
+          <button type="button" data-remove-override="${escapeHtml(k)}" title="移除" aria-label="移除">×</button>
         </span>
       `
       )
@@ -848,15 +934,51 @@
     }
   }
 
+  async function handleResetAllFaults() {
+    try {
+      const res = await api("/api/fleet/reset-faults", { method: "POST" });
+      showToast(`已将 ${res.affected} 台设备恢复正常稳态`, "success");
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
   // ---- Event Wiring ----
   function bindEvents() {
-    // Modal close buttons
+    // Modal close buttons & backdrop click
     document.querySelectorAll("[data-close-modal]").forEach((btn) => {
       btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
     });
+    document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) backdrop.classList.add("hidden");
+      });
+    });
+
+    // Global Escape & outside click for more menu
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeMoreMenu();
+        document.querySelectorAll(".modal-backdrop:not(.hidden)").forEach((m) => m.classList.add("hidden"));
+      }
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".more-menu-wrap")) {
+        closeMoreMenu();
+      }
+    });
+
+    $("moreMenuBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleMoreMenu();
+    });
 
     // Top & Toolbar buttons
-    $("refreshBtn").addEventListener("click", () => refreshAll(false));
+    $("refreshBtn").addEventListener("click", () => {
+      closeMoreMenu();
+      refreshAll(false);
+    });
     $("addDeviceBtn").addEventListener("click", () => openDeviceModal(null));
     $("emptyAddBtn").addEventListener("click", () => openDeviceModal(null));
 
@@ -894,17 +1016,11 @@
       }
     });
 
-    $("resetAllFaultsBtn").addEventListener("click", async () => {
-      try {
-        const res = await api("/api/fleet/reset-faults", { method: "POST" });
-        showToast(`已将 ${res.affected} 台设备恢复正常稳态`, "success");
-        await refreshAll();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    });
+    $("resetAllFaultsBtn").addEventListener("click", handleResetAllFaults);
+    $("anchorResetFaultsBtn").addEventListener("click", handleResetAllFaults);
 
     $("resetDefaultsBtn").addEventListener("click", async () => {
+      closeMoreMenu();
       if (!window.confirm("确定停止所有运行中的设备并恢复为默认 5 台工业机器模板集吗？")) return;
       try {
         await api("/api/fleet/reset-defaults", { method: "POST" });
@@ -916,6 +1032,7 @@
     });
 
     $("exportBtn").addEventListener("click", async () => {
+      closeMoreMenu();
       try {
         const data = await api("/api/fleet/export");
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -932,6 +1049,7 @@
     });
 
     $("importBtn").addEventListener("click", () => {
+      closeMoreMenu();
       $("importJsonText").value = "";
       $("importFileInput").value = "";
       openModal("importModal");
